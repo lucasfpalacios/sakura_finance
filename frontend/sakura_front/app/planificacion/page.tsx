@@ -256,7 +256,27 @@ export default function PlanificacionPage() {
     const cardsMonthly = cardsNext.reduce((s, st) => s + remainingARS(st, rates), 0);
 
     const committed = fixed + plannedMonthly + goalsMonthly + debtsMonthly + cardsMonthly;
-    return { income, incomeSource, fixed, planned, plannedMonthly, goals, goalsMonthly, debtItems, debtsMonthly, debtsTotal, cardsNext, cardsMonthly, committed, free: income - committed };
+    // ---- Planificado vs. real del mes actual ----
+    // Gastos fijos: estimado de todos vs. lo pagado de verdad (pagos registrados)
+    const fixedPlanned = plan.fixed.reduce((s, i) => s + toARS(i.amount, i.currency), 0);
+    const paidFixed = plan.fixed.filter(i => i.payments?.[month] !== undefined);
+    const fixedReal = paidFixed.reduce((s, i) => s + toARS(i.payments![month], i.currency), 0);
+    const fixedRealEstimate = paidFixed.reduce((s, i) => s + toARS(i.amount, i.currency), 0);
+    // Tarjetas: resúmenes que vencen este mes, total vs. lo registrado como pagado
+    const usd = rates.USD || 1;
+    const cardsDue = cardStatements.filter(st => st.due_date.slice(0, 7) === month);
+    const cardsPlanned = cardsDue.reduce((s, st) => s + st.total_ars + st.total_usd * usd, 0);
+    const cardsReal = cardsDue.reduce((s, st) => s + (st.paid
+      ? st.total_ars + st.total_usd * usd
+      : (st.paid_ars || 0) + (st.paid_usd || 0) * usd), 0);
+    const real = {
+      fixedPlanned, fixedReal, fixedRealEstimate, fixedPaidCount: paidFixed.length, fixedCount: plan.fixed.length,
+      cardsPlanned, cardsReal, cardsCount: cardsDue.length,
+      planned: fixedPlanned + cardsPlanned,
+      paid: fixedReal + cardsReal,
+    };
+
+    return { income, incomeSource, fixed, planned, plannedMonthly, goals, goalsMonthly, debtItems, debtsMonthly, debtsTotal, cardsNext, cardsMonthly, committed, free: income - committed, real };
   }, [plan, debts, cardStatements, rates, toARS, prevIncome]);
 
   // ---- Acciones ----
@@ -497,6 +517,52 @@ export default function PlanificacionPage() {
                   </div>
                 ))}
               </div>
+              {/* Planificado vs. real: lo que se registró como pagado este mes */}
+              {(summary.real.fixedCount > 0 || summary.real.cardsCount > 0) && (() => {
+                const r = summary.real;
+                const fixedDiff = r.fixedReal - r.fixedRealEstimate;
+                const left = Math.max(0, r.planned - r.paid);
+                const pct = r.planned > 0 ? Math.min(100, (r.paid / r.planned) * 100) : 0;
+                return (
+                  <div className="flex flex-col gap-3 border-t border-slate-100 dark:border-[#222] pt-4">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className={label}>Planificado vs. real · {monthLabelEs(new Date().toISOString().slice(0, 7))}</span>
+                      <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                        Pagaste {formatCurrency(r.paid)} <span className="text-slate-400 font-semibold">de {formatCurrency(r.planned)} planificado</span>
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-[#222] overflow-hidden">
+                      <div className="h-full rounded-full bg-emerald-400 transition-all duration-500" style={{ width: `${pct}%` }} />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      {r.fixedCount > 0 && (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">Gastos fijos · {r.fixedPaidCount} de {r.fixedCount} pagados</span>
+                          <span className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(r.fixedReal)} <span className="text-slate-400 font-semibold">de {formatCurrency(r.fixedPlanned)}</span></span>
+                          {r.fixedPaidCount > 0 && fixedDiff !== 0 && (
+                            <span className={`font-semibold ${fixedDiff > 0 ? "text-red-500" : "text-emerald-500"}`}>
+                              {fixedDiff > 0 ? "+" : "−"}{formatCurrency(Math.abs(fixedDiff))} {fixedDiff > 0 ? "más" : "menos"} de lo estimado en lo ya pagado
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {r.cardsCount > 0 && (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">Tarjetas · resúmenes que vencen este mes</span>
+                          <span className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(r.cardsReal)} <span className="text-slate-400 font-semibold">de {formatCurrency(r.cardsPlanned)}</span></span>
+                        </div>
+                      )}
+                      <div className="flex flex-col gap-0.5">
+                        <span className="font-bold text-slate-500 dark:text-slate-400">Falta pagar</span>
+                        <span className={`font-extrabold ${left > 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                          {left > 0 ? formatCurrency(left) : "Nada 🎉"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {overBudget && (
                 <p className="text-xs font-semibold text-red-500 bg-red-50 dark:bg-red-500/10 rounded-xl px-3 py-2">
                   Tus compromisos mensuales superan tu ingreso. Prueba mover fechas más lejos, alargar el plazo de alguna deuda, revisar las cuotas de tarjeta o reducir algún gasto fijo.

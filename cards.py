@@ -8,8 +8,11 @@ Reglas de resumen:
   si es posterior, en el del mes siguiente. El "mes" del resumen es el mes en que cierra.
 - La cuota k (0-based) cae en el resumen inicial + k meses.
 - El vencimiento es el primer día de vencimiento posterior al cierre.
+- Una compra puede fijar a mano su primer resumen (statement_month = "YYYY-MM"),
+  por ejemplo "esto lo pago en el resumen de diciembre", y entonces se ignora la fecha.
 """
 import calendar
+import re
 import uuid
 from datetime import date
 from typing import Literal, Optional
@@ -68,7 +71,10 @@ def build_statements(cards: list[dict], purchases: list[dict]) -> list[dict]:
         card = by_id.get(p["card_id"])
         if not card:
             continue
-        y, m = first_statement(p["date"], card["closing_day"])
+        if p.get("statement_month"):
+            y, m = map(int, p["statement_month"].split("-"))
+        else:
+            y, m = first_statement(p["date"], card["closing_day"])
         n = max(1, int(p.get("installments") or 1))
         for k, part in enumerate(split_installments(p["amount"], n)):
             sy, sm = _add_months(y, m, k)
@@ -155,6 +161,7 @@ class PurchaseSchema(BaseModel):
     currency: CardCurrency = "ARS"
     date: str
     installments: int = Field(default=1, ge=1, le=60)
+    statement_month: Optional[str] = None  # None = automático según la fecha
 
 
 class PurchaseUpdateSchema(BaseModel):
@@ -164,10 +171,19 @@ class PurchaseUpdateSchema(BaseModel):
     currency: Optional[CardCurrency] = None
     date: Optional[str] = None
     installments: Optional[int] = Field(default=None, ge=1, le=60)
+    statement_month: Optional[str] = None  # null explícito = volver a automático
 
 
 class PaidSchema(BaseModel):
     paid: bool
+
+
+MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _check_month(value: Optional[str]) -> None:
+    if value is not None and not MONTH_RE.match(value):
+        raise HTTPException(status_code=400, detail="Resumen inválido (formato AAAA-MM).")
 
 
 def _check_date(value: str) -> None:
@@ -200,6 +216,9 @@ def update_purchase(purchase_id: str, body: PurchaseUpdateSchema, user: dict = D
     data = load(user["id"])
     purchase = find_purchase(data, purchase_id)
     updates = body.model_dump(exclude_unset=True, exclude_none=True)
+    if "statement_month" in body.model_fields_set:
+        _check_month(body.statement_month)
+        updates["statement_month"] = body.statement_month
     if "card_id" in updates:
         find_card(data, updates["card_id"])
     if "date" in updates:
@@ -246,6 +265,7 @@ def add_purchase(card_id: str, body: PurchaseSchema, user: dict = Depends(get_cu
     data = load(user["id"])
     find_card(data, card_id)
     _check_date(body.date)
+    _check_month(body.statement_month)
     purchase = {"id": uuid.uuid4().hex, "card_id": card_id, **body.model_dump()}
     data["purchases"].append(purchase)
     save(user["id"], data)

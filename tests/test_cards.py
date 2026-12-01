@@ -75,4 +75,19 @@ d2 = c.get("/api/cards", headers=A).json()
 check(all(p["card_id"]!=master["id"] for p in d2["purchases"]) and len(d2["cards"])==1, "borrar tarjeta borra sus compras")
 c.delete(f"/api/cards/purchases/{p1['id']}", headers=A)
 check(len(c.get("/api/cards", headers=A).json()["purchases"])==1, "borrar compra")
+# Resumen elegido a mano: "lo pago en el resumen de diciembre" aunque la fecha caiga después del cierre
+mp = c.post("/api/cards", json={"name":"Mastercard","closing_day":13,"due_day":17}, headers=A).json()
+auto = c.post(f"/api/cards/{mp['id']}/purchases", json={"description":"Auto","amount":100,"date":"2026-12-17"}, headers=A).json()
+fixed = c.post(f"/api/cards/{mp['id']}/purchases", json={"description":"Fijo","amount":300,"date":"2026-12-17","installments":3,"statement_month":"2026-12"}, headers=A).json()
+stm = {(s["card_id"],s["month"]):s for s in c.get("/api/cards", headers=A).json()["statements"] if s["card_id"]==mp["id"]}
+check(stm[(mp["id"],"2026-12")]["total_ars"]==100 and stm[(mp["id"],"2026-12")]["due_date"]=="2026-12-17", "resumen fijado a mano: cuota 1 en diciembre (vence 17/12)")
+check(stm[(mp["id"],"2027-01")]["total_ars"]==200, "enero: compra automática (17/12 > cierre 13) + cuota 2 de la fijada")
+check(c.post(f"/api/cards/{mp['id']}/purchases", json={"description":"x","amount":1,"date":"2026-12-01","statement_month":"2026-13"}, headers=A).status_code==400, "resumen inválido -> 400")
+c.put(f"/api/cards/purchases/{auto['id']}", json={"statement_month":"2026-12"}, headers=A)
+stm = {s["month"]:s for s in c.get("/api/cards", headers=A).json()["statements"] if s["card_id"]==mp["id"]}
+check(stm["2026-12"]["total_ars"]==200, "editar compra para fijar el resumen")
+c.put(f"/api/cards/purchases/{auto['id']}", json={"statement_month":None}, headers=A)
+stm = {s["month"]:s for s in c.get("/api/cards", headers=A).json()["statements"] if s["card_id"]==mp["id"]}
+check(stm["2026-12"]["total_ars"]==100, "statement_month null vuelve a automático")
+
 print("\nTARJETAS OK")

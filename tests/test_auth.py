@@ -1,0 +1,131 @@
+"""Tests de login, invitaciones, aislamiento de datos y perfil con Mongo en memoria (no toca la base real).
+Correr desde la raíz:  .venv/bin/python tests/test_auth.py
+Requiere: .venv/bin/pip install -r requirements-dev.txt
+"""
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-123"
+os.environ["OWNER_EMAIL"] = "Owner@Example.com"
+os.environ["GOOGLE_CLIENT_ID"] = "cid"
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import mongomock  # noqa: E402
+import db  # noqa: E402
+
+db._db = mongomock.MongoClient()["test"]
+d = db._db
+# Datos de la etapa sin usuarios: pasan al dueño en su primer login
+d["wallet"].insert_one({"_id": "main_wallet", "name": "Mis Finanzas", "type": "expense", "transactions": [],
+                        "subcategories": [{"name": "Comida", "type": "expense", "transactions": [], "subcategories": []}]})
+d["investments"].insert_one({"_id": "main_portfolio", "investments": []})
+d["planning"].insert_one({"_id": "main_plan", "monthly_income": 1000, "income_currency": "ARS"})
+d["debts"].insert_many([{"id": "d1", "creditor": "Russo", "amount": 55, "currency": "USD"},
+                        {"id": "d2", "creditor": "Martín", "amount": 726, "currency": "USD"}])
+
+import google.oauth2.id_token as gid  # noqa: E402
+
+GOOGLE = {
+    "owner": {"sub": "g-owner", "email": "owner@example.com", "email_verified": True, "name": "Owner", "picture": "p"},
+    "friend": {"sub": "g-friend", "email": "friend@example.com", "email_verified": True, "name": "Friend"},
+    "stranger": {"sub": "g-str", "email": "str@example.com", "email_verified": True},
+}
+
+
+def fake_verify(cred, req, aud):
+    assert aud == "cid"
+    if cred not in GOOGLE:
+        raise ValueError("bad")
+    return GOOGLE[cred]
+
+
+gid.verify_oauth2_token = fake_verify
+
+import auth  # noqa: E402
+import main  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+c = TestClient(main.app)
+
+
+def H(t):
+    return {"Authorization": f"Bearer {t}"}
+
+
+def check(cond, msg):
+    print(("OK   " if cond else "FAIL ") + msg)
+    assert cond, msg
+
+
+check(c.get("/api/health").json() == {"status": "ok"}, "health sin sesión")
+check(c.get("/api/report").status_code == 401, "sin token -> 401")
+check(c.get("/api/report", headers=H("basura")).status_code == 401, "token inválido -> 401")
+check(c.post("/api/auth/google", json={"credential": "stranger"}).status_code == 403, "desconocido sin invitación -> 403")
+check(c.post("/api/auth/google", json={"credential": "nope"}).status_code == 401, "credencial de Google inválida -> 401")
+
+r = c.post("/api/auth/google", json={"credential": "owner"}).json()
+otok = r["token"]
+check(r["user"]["role"] == "owner", "dueño entra sin invitación (email sin importar mayúsculas)")
+check(c.get("/api/report", headers=H(otok)).json()["subcategories"][0]["name"] == "Comida", "dueño recibe wallet anterior")
+check(c.get("/api/planning", headers=H(otok)).json()["monthly_income"] == 1000, "dueño recibe planificación anterior")
+check(len(c.get("/api/debts", headers=H(otok)).json()) == 2, "dueño recibe deudas anteriores")
+check(d["wallet"].find_one({"_id": "main_wallet"}) is None, "documento anterior movido, no duplicado")
+c.post("/api/auth/google", json={"credential": "owner"})
+check(len(c.get("/api/debts", headers=H(otok)).json()) == 2, "segundo login no duplica")
+
+inv = c.post("/api/invites", headers=H(otok)).json()
+check(c.get(f"/api/invites/{inv['token']}/check").json()["valid"], "invitación válida")
+r = c.post("/api/auth/google", json={"credential": "friend", "invite": inv["token"]}).json()
+ftok = r["token"]
+check(r["user"]["role"] == "user", "invitado crea cuenta con Google")
+check(not c.get(f"/api/invites/{inv['token']}/check").json()["valid"], "invitación de un solo uso")
+check(c.post("/api/invites", headers=H(ftok)).status_code == 403, "usuario común no genera invitaciones")
+
+check(c.get("/api/debts", headers=H(ftok)).json() == [], "invitado arranca sin deudas")
+check(c.put("/api/debts/d1", json={"amount": 1}, headers=H(ftok)).status_code == 404, "no edita deuda ajena")
+check(c.delete("/api/debts/d1", headers=H(ftok)).status_code == 404, "no borra deuda ajena")
+c.post("/api/category", json={"name": "Viajes"}, headers=H(ftok))
+check([x["name"] for x in c.get("/api/report", headers=H(otok)).json()["subcategories"]] == ["Comida"], "wallet aislada por usuario")
+
+inv2 = c.post("/api/invites", headers=H(otok)).json()
+check(c.post("/api/auth/register", json={"email": "a@b.com", "password": "12345678"}).status_code == 403, "registro sin invitación -> 403")
+check(c.post("/api/auth/register", json={"email": "a@b.com", "password": "secreta123", "invite": inv2["token"]}).status_code == 200, "registro con invitación")
+check(c.post("/api/auth/login", json={"email": "a@b.com", "password": "mala"}).status_code == 401, "contraseña incorrecta -> 401")
+check(c.post("/api/auth/login", json={"email": "A@b.com", "password": "secreta123"}).status_code == 200, "login con email y contraseña")
+
+# Seguridad: nadie registra el email del dueño con contraseña
+d["users"].delete_many({"role": "owner"})
+auth._user_cache.clear()
+now = datetime.now(timezone.utc)
+d["invites"].insert_one({"token": "tok4", "created_by": "x", "created_at": now, "expires_at": now + timedelta(days=1)})
+check(c.post("/api/auth/register", json={"email": "owner@example.com", "password": "12345678", "invite": "tok4"}).status_code == 403,
+      "email del dueño no se registra con contraseña")
+
+# Misma cuenta por email: Google + contraseña
+r = c.post("/api/auth/google", json={"credential": "friend"}).json()
+ft, fid = r["token"], r["user"]["id"]
+check(c.put("/api/auth/password", json={"new_password": "nueva12345"}, headers=H(ft)).json()["user"]["has_password"], "cuenta Google agrega contraseña")
+r = c.post("/api/auth/login", json={"email": "friend@example.com", "password": "nueva12345"}).json()
+check(r["user"]["id"] == fid, "login por email = misma cuenta")
+check(c.get("/api/auth/me", headers=H(ft)).json()["has_password"], "/me refleja la contraseña nueva (caché invalidada)")
+
+# Perfil + caché del usuario
+r = c.post("/api/auth/google", json={"credential": "owner"}).json()
+t = r["token"]
+c.get("/api/auth/me", headers=H(t))  # carga la caché
+check(c.put("/api/auth/profile", json={"name": "  Lucas P  "}, headers=H(t)).json()["name"] == "Lucas P", "editar nombre")
+check(c.get("/api/auth/me", headers=H(t)).json()["name"] == "Lucas P", "/me muestra el nombre nuevo enseguida (caché invalidada)")
+pic = "data:image/jpeg;base64," + "A" * 1000
+c.put("/api/auth/profile", json={"picture": pic}, headers=H(t))
+c.post("/api/auth/google", json={"credential": "owner"})
+check(c.get("/api/auth/me", headers=H(t)).json()["picture"] == pic, "Google no pisa la foto propia")
+check(c.put("/api/auth/profile", json={"picture": "https://evil.com/x.png"}, headers=H(t)).status_code == 400, "foto que no es data URL -> 400")
+
+# Usuario borrado: la caché vence y deja de tener acceso
+uid = r["user"]["id"]
+d["users"].delete_one({"id": uid})
+auth._user_cache[uid] = (0, auth._user_cache[uid][1])  # simula que pasaron 60 s
+check(c.get("/api/auth/me", headers=H(t)).status_code == 401, "usuario borrado pierde acceso al vencer la caché")
+
+print("\nAUTH OK")

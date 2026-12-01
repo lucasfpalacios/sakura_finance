@@ -9,6 +9,7 @@ Variables de entorno:
 import os
 import re
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -129,6 +130,16 @@ def create_user(email: str, invite_token: Optional[str], email_verified: bool, *
 
 # ---------- Dependencias ----------
 
+# Caché en memoria del usuario por 60 s: evita una consulta a Mongo en cada request.
+# Se invalida cada vez que el usuario cambia (perfil, contraseña, vínculo con Google).
+USER_CACHE_TTL = 60
+_user_cache: dict[str, tuple[float, dict]] = {}
+
+
+def invalidate_user(user_id: str) -> None:
+    _user_cache.pop(user_id, None)
+
+
 def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> dict:
     if not creds:
         raise HTTPException(status_code=401, detail="Inicia sesión para continuar.")
@@ -136,10 +147,15 @@ def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(bea
         payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=["HS256"])
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Sesión inválida o vencida.")
-    user = get_db()["users"].find_one({"id": payload.get("sub")}, {"_id": 0})
+    user_id = payload.get("sub")
+    cached = _user_cache.get(user_id)
+    if cached and cached[0] > time.monotonic():
+        return dict(cached[1])
+    user = get_db()["users"].find_one({"id": user_id}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=401, detail="Usuario no encontrado.")
-    return user
+    _user_cache[user_id] = (time.monotonic() + USER_CACHE_TTL, user)
+    return dict(user)
 
 
 def require_owner(user: dict = Depends(get_current_user)) -> dict:
@@ -213,6 +229,7 @@ def login_google(data: GoogleLoginSchema):
         if not user.get("name"):
             updates["name"] = info.get("name")
         users.update_one({"id": user["id"]}, {"$set": updates})
+        invalidate_user(user["id"])
         user.update(updates)
     else:
         user = create_user(
@@ -275,6 +292,7 @@ def update_profile(data: ProfileSchema, user: dict = Depends(get_current_user)):
     if not updates:
         raise HTTPException(status_code=400, detail="Sin cambios para aplicar.")
     get_db()["users"].update_one({"id": user["id"]}, {"$set": updates})
+    invalidate_user(user["id"])
     return public_user({**user, **updates})
 
 
@@ -285,6 +303,7 @@ def set_password(data: PasswordSchema, user: dict = Depends(get_current_user)):
         if not data.current_password or not bcrypt.checkpw(data.current_password.encode(), user["password_hash"].encode()):
             raise HTTPException(status_code=400, detail="La contraseña actual no es correcta.")
     get_db()["users"].update_one({"id": user["id"]}, {"$set": {"password_hash": hash_password(data.new_password)}})
+    invalidate_user(user["id"])
     return {"message": "Contraseña guardada", "user": public_user({**user, "password_hash": "x"})}
 
 

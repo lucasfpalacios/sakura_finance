@@ -16,6 +16,27 @@ app = FastAPI()
 app.include_router(auth_router)
 app.include_router(cards_router)
 
+
+@app.get("/api/health")
+def health():
+    """Liviano (sin base ni sesión): para que un monitor externo mantenga despierto el servidor."""
+    return {"status": "ok"}
+
+
+@app.on_event("startup")
+def ensure_indexes():
+    """Índices para las consultas frecuentes. Si Mongo no responde, no frena el arranque."""
+    try:
+        db = get_db()
+        db["users"].create_index("id", unique=True)
+        db["users"].create_index("email", unique=True)
+        db["users"].create_index("google_sub", sparse=True)
+        db["debts"].create_index([("user_id", 1), ("id", 1)])
+        db["invites"].create_index("token", unique=True)
+        db["invites"].create_index([("created_by", 1), ("created_at", -1)])
+    except Exception as e:  # noqa: BLE001
+        print(f"No se pudieron crear los índices: {e}")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

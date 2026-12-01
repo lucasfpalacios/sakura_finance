@@ -1,3 +1,4 @@
+import re
 from typing import Optional, Literal, List
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -119,6 +120,13 @@ class PlanItemSchema(BaseModel):
     date: Optional[str] = None
     saved: float = 0.0
     installments: Optional[int] = Field(default=None, ge=1, le=120)
+
+
+class PaymentSchema(BaseModel):
+    amount: Optional[float] = Field(default=None, ge=0)  # None = quitar el pago registrado
+
+
+MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
 
 
 class DebtMonthsSchema(BaseModel):
@@ -354,6 +362,18 @@ def update_plan_item(kind: PlanKind, item_id: str, data: PlanItemUpdateSchema, u
         raise HTTPException(status_code=404, detail="Ítem no encontrado")
     save_plan(user["id"], plan)
     return {"message": "Ítem actualizado"}
+
+
+@app.put("/api/planning/{kind}/{item_id}/payments/{month}")
+def set_plan_payment(kind: PlanKind, item_id: str, month: str, data: PaymentSchema, user: dict = CurrentUser):
+    """Cuánto se pagó realmente de un gasto en un mes (puede diferir del estimado)."""
+    if not re.match(MONTH_PATTERN, month):
+        raise HTTPException(status_code=400, detail="Mes inválido (formato AAAA-MM).")
+    plan = load_plan(user["id"])
+    if not plan.set_payment(kind, item_id, month, data.amount):
+        raise HTTPException(status_code=404, detail="Ítem no encontrado")
+    save_plan(user["id"], plan)
+    return {"message": "Pago registrado" if data.amount is not None else "Pago quitado"}
 
 
 @app.delete("/api/planning/{kind}/{item_id}")

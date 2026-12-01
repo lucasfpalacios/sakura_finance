@@ -19,6 +19,7 @@ interface PlanItem {
   date: string | null;
   saved: number;
   installments?: number | null; // cuotas (solo gastos proyectados)
+  payments?: Record<string, number>; // gastos fijos: lo pagado realmente cada mes ("YYYY-MM")
 }
 
 interface Plan {
@@ -166,7 +167,9 @@ export default function PlanificacionPage() {
   const summary = useMemo(() => {
     if (!plan) return null;
     const income = toARS(plan.monthly_income, plan.income_currency);
-    const fixed = plan.fixed.reduce((s, i) => s + toARS(i.amount, i.currency), 0);
+    // Gastos fijos del mes: lo pagado realmente si ya se registró, si no el estimado
+    const month = new Date().toISOString().slice(0, 7);
+    const fixed = plan.fixed.reduce((s, i) => s + toARS(i.payments?.[month] ?? i.amount, i.currency), 0);
 
     const planned = plan.planned.map(i => {
       const n = i.installments && i.installments > 1 ? i.installments : 0;
@@ -295,6 +298,28 @@ export default function PlanificacionPage() {
       body: JSON.stringify({ months }),
     });
     if (!res.ok) fetchPlan();
+  };
+
+  // ---- Pago real de un gasto fijo en el mes actual ----
+  const thisMonth = new Date().toISOString().slice(0, 7);
+  const [payingId, setPayingId] = useState<string | null>(null);
+  const [payInput, setPayInput] = useState("");
+
+  const startPayment = (item: PlanItem) => {
+    setPayingId(item.id);
+    setPayInput(String(item.payments?.[thisMonth] ?? item.amount));
+  };
+
+  const savePayment = async (item: PlanItem, amount: number | null) => {
+    const res = await apiFetch(`${API}/fixed/${item.id}/payments/${thisMonth}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount }),
+    });
+    if (res.ok) {
+      setPayingId(null);
+      fetchPlan();
+    }
   };
 
   const handleDelete = async (kind: Kind, item: PlanItem) => {
@@ -484,16 +509,63 @@ export default function PlanificacionPage() {
         {/* Secciones */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
 
-          {section("fixed", summary.fixed, "Total por mes", plan.fixed.length,
-            plan.fixed.map(item => (
-              <div key={item.id} className={itemBox}>
-                <div className="flex justify-between items-start gap-3">
-                  <p className="text-sm font-bold text-slate-800 dark:text-slate-200">{item.name}</p>
-                  {amountText(item)}
+          {section("fixed", summary.fixed, "Este mes", plan.fixed.length,
+            plan.fixed.map(item => {
+              const paid = item.payments?.[thisMonth];
+              const diff = paid !== undefined ? paid - item.amount : 0;
+              const editing = payingId === item.id;
+              return (
+                <div key={item.id} className={itemBox}>
+                  <div className="flex justify-between items-start gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-slate-800 dark:text-slate-200">{item.name}</p>
+                      <p className="text-[10px] font-bold uppercase text-slate-400 mt-0.5">Estimado</p>
+                    </div>
+                    {amountText(item)}
+                  </div>
+
+                  {editing ? (
+                    <div className="flex items-center gap-2">
+                      <input type="number" min={0} step="any" inputMode="decimal" autoFocus value={payInput}
+                        onChange={e => setPayInput(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === "Enter" && payInput !== "" && Number(payInput) >= 0) savePayment(item, Number(payInput));
+                          if (e.key === "Escape") setPayingId(null);
+                        }}
+                        placeholder="Monto pagado"
+                        className="flex-1 min-w-0 px-3 py-2 bg-white dark:bg-[#111] border border-slate-200 dark:border-[#222] rounded-xl text-sm font-bold text-right outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5]" />
+                      <span className="text-[11px] font-bold text-slate-400">{item.currency}</span>
+                      <button onClick={() => payInput !== "" && Number(payInput) >= 0 && savePayment(item, Number(payInput))} title="Guardar pago"
+                        className="p-2 rounded-xl bg-emerald-500 text-white hover:opacity-90 cursor-pointer"><CheckIcon /></button>
+                      <button onClick={() => setPayingId(null)} title="Cancelar"
+                        className="p-2 rounded-xl bg-slate-100 dark:bg-[#222] text-slate-500 cursor-pointer"><XIcon /></button>
+                    </div>
+                  ) : paid !== undefined ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        ✓ Pagaste {formatOriginal(paid, item.currency)} este mes
+                        {diff !== 0 && (
+                          <span className={diff > 0 ? "text-red-500 ml-1" : "text-emerald-500 ml-1"}>
+                            ({diff > 0 ? "+" : "−"}{formatOriginal(Math.abs(diff), item.currency)} {diff > 0 ? "más" : "menos"})
+                          </span>
+                        )}
+                      </span>
+                      <span className="flex gap-2">
+                        <button onClick={() => startPayment(item)} className="text-slate-400 hover:text-pink-500 dark:hover:text-[#FFB7C5] cursor-pointer">Editar</button>
+                        <button onClick={() => savePayment(item, null)} className="text-slate-400 hover:text-red-500 cursor-pointer">Quitar</button>
+                      </span>
+                    </div>
+                  ) : (
+                    <button onClick={() => startPayment(item)}
+                      className="self-start text-xs font-bold text-pink-500 dark:text-[#FFB7C5] hover:underline cursor-pointer">
+                      + Registrar pago de este mes
+                    </button>
+                  )}
+
+                  <div className="flex justify-end">{itemActions("fixed", item)}</div>
                 </div>
-                <div className="flex justify-end">{itemActions("fixed", item)}</div>
-              </div>
-            ))
+              );
+            })
           )}
 
           {section("planned", summary.plannedMonthly, "Reservar por mes", plan.planned.length,

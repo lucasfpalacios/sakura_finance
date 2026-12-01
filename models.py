@@ -266,7 +266,8 @@ class PlanItem:
     - saved: cuánto llevas ahorrado (solo metas).
     """
     # installments: cantidad de cuotas (solo gastos proyectados; None = pago único)
-    def __init__(self, name: str, amount: float, currency: str = "ARS", date: Optional[str] = None, saved: float = 0.0, id: Optional[str] = None, installments: Optional[int] = None) -> None:
+    # payments: lo que realmente se pagó cada mes (solo gastos fijos): {"YYYY-MM": monto}
+    def __init__(self, name: str, amount: float, currency: str = "ARS", date: Optional[str] = None, saved: float = 0.0, id: Optional[str] = None, installments: Optional[int] = None, payments: Optional[dict] = None) -> None:
         self.id = id if id else uuid.uuid4().hex
         self.name = name
         self.amount = amount
@@ -274,6 +275,7 @@ class PlanItem:
         self.date = date
         self.saved = saved
         self.installments = installments
+        self.payments: dict[str, float] = dict(payments or {})
 
     def to_dict(self) -> dict:
         return {
@@ -284,13 +286,15 @@ class PlanItem:
             "date": self.date,
             "saved": self.saved,
             "installments": self.installments,
+            "payments": self.payments,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> 'PlanItem':
         return cls(
             data["name"], data["amount"], data.get("currency", "ARS"),
-            data.get("date"), data.get("saved", 0.0), data.get("id"), data.get("installments")
+            data.get("date"), data.get("saved", 0.0), data.get("id"), data.get("installments"),
+            data.get("payments")
         )
 
 
@@ -320,6 +324,17 @@ class BudgetPlan:
                 for field in ("name", "amount", "currency", "date", "saved", "installments"):
                     if field in new_data:
                         setattr(item, field, new_data[field])
+                return True
+        return False
+
+    def set_payment(self, kind: str, item_id: str, month: str, amount: Optional[float]) -> bool:
+        """Registra (o borra con None) lo que se pagó realmente de un ítem en un mes."""
+        for item in self.items[kind]:
+            if item.id == item_id:
+                if amount is None:
+                    item.payments.pop(month, None)
+                else:
+                    item.payments[month] = round(amount, 2)
                 return True
         return False
 

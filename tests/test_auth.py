@@ -144,6 +144,21 @@ c.put(f"/api/debts/{dn['id']}", json={"notes": ""}, headers=H(t))
 check([x for x in c.get("/api/debts", headers=H(t)).json() if x["id"] == dn["id"]][0]["notes"] == "", "borrar el comentario")
 check(c.post("/api/debts", json={"creditor": "X", "amount": 1, "notes": "a" * 1001}, headers=H(t)).status_code == 422, "comentario de más de 1000 caracteres -> 422")
 
+# Planificación: pago real de un gasto fijo
+fx = c.post("/api/planning/fixed", json={"name": "Luz", "amount": 30000}, headers=H(t)).json()
+check(fx["payments"] == {}, "gasto fijo arranca sin pagos")
+c.put(f"/api/planning/fixed/{fx['id']}/payments/2026-12", json={"amount": 34500.5}, headers=H(t))
+luz = [i for i in c.get("/api/planning", headers=H(t)).json()["fixed"] if i["id"] == fx["id"]][0]
+check(luz["payments"] == {"2026-12": 34500.5} and luz["amount"] == 30000, "registrar pago real sin tocar el estimado")
+c.put(f"/api/planning/fixed/{fx['id']}", json={"name": "Luz (Edesur)"}, headers=H(t))
+luz = [i for i in c.get("/api/planning", headers=H(t)).json()["fixed"] if i["id"] == fx["id"]][0]
+check(luz["payments"] == {"2026-12": 34500.5}, "editar el gasto conserva los pagos")
+c.put(f"/api/planning/fixed/{fx['id']}/payments/2026-12", json={"amount": None}, headers=H(t))
+check([i for i in c.get("/api/planning", headers=H(t)).json()["fixed"] if i["id"] == fx["id"]][0]["payments"] == {}, "quitar pago registrado")
+check(c.put(f"/api/planning/fixed/{fx['id']}/payments/2026-13", json={"amount": 1}, headers=H(t)).status_code == 400, "mes inválido -> 400")
+check(c.put(f"/api/planning/fixed/{fx['id']}/payments/2026-12", json={"amount": -1}, headers=H(t)).status_code == 422, "monto negativo -> 422")
+check(c.put("/api/planning/fixed/noexiste/payments/2026-12", json={"amount": 1}, headers=H(t)).status_code == 404, "ítem inexistente -> 404")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

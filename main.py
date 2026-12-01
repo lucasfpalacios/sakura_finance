@@ -83,6 +83,7 @@ class DebtSchema(BaseModel):
     deadline: Optional[str] = None
     installments: Optional[int] = Field(default=None, ge=1, le=120)
     installments_paid: int = Field(default=0, ge=0, le=120)
+    notes: str = Field(default="", max_length=1000)
 
 
 class DebtUpdateSchema(BaseModel):
@@ -95,6 +96,7 @@ class DebtUpdateSchema(BaseModel):
     deadline: Optional[str] = None
     installments: Optional[int] = Field(default=None, ge=1, le=120)
     installments_paid: Optional[int] = Field(default=None, ge=0, le=120)
+    notes: Optional[str] = Field(default=None, max_length=1000)
 
 
 def _check_installments(installments: Optional[int], paid: Optional[int]) -> None:
@@ -260,6 +262,7 @@ def add_debt(data: DebtSchema, user: dict = CurrentUser):
         deadline=data.deadline,
         installments=data.installments if (data.installments or 0) > 1 else None,
         installments_paid=data.installments_paid if (data.installments or 0) > 1 else 0,
+        notes=data.notes.strip(),
     )
     _check_installments(debt.installments, debt.installments_paid)
     get_db()["debts"].insert_one({**debt.to_dict(), "user_id": user["id"]})
@@ -269,6 +272,8 @@ def add_debt(data: DebtSchema, user: dict = CurrentUser):
 @app.put("/api/debts/{debt_id}")
 def update_debt(debt_id: str, data: DebtUpdateSchema, user: dict = CurrentUser):
     updates = {k: v for k, v in data.dict().items() if v is not None}
+    if "notes" in updates:
+        updates["notes"] = updates["notes"].strip()  # "" = borrar el comentario
     # deadline=null enviado explícitamente significa "sin vencimiento"
     if "deadline" in data.model_fields_set:
         updates["deadline"] = data.deadline

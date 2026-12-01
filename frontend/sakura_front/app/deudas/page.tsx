@@ -27,6 +27,7 @@ interface Debt {
   status: "pending" | "paid";
   installments?: number | null;   // en cuántas cuotas se paga (null = pago único)
   installments_paid?: number;     // cuántas cuotas ya se pagaron
+  notes?: string;                 // comentario libre
 }
 
 export default function DeudasPage() {
@@ -47,6 +48,7 @@ export default function DeudasPage() {
   const [debtDeadline, setDebtDeadline] = useState("");
   const [debtInstallments, setDebtInstallments] = useState("");
   const [debtInstPaid, setDebtInstPaid] = useState("");
+  const [debtNotes, setDebtNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Currency Dropdown States
@@ -105,6 +107,7 @@ export default function DeudasPage() {
     setDebtDeadline("");
     setDebtInstallments("");
     setDebtInstPaid("");
+    setDebtNotes("");
     setIsFormOpen(true);
   };
 
@@ -118,6 +121,7 @@ export default function DeudasPage() {
     setDebtDeadline(debt.deadline || "");
     setDebtInstallments(debt.installments ? String(debt.installments) : "");
     setDebtInstPaid(debt.installments_paid ? String(debt.installments_paid) : "");
+    setDebtNotes(debt.notes || "");
     setIsFormOpen(true);
   };
 
@@ -135,6 +139,7 @@ export default function DeudasPage() {
         // Cuotas: null = pago único
         installments: instN > 1 ? instN : null,
         installments_paid: instN > 1 ? instPaid : 0,
+        notes: debtNotes.trim(),
         creditor,
         amount: parsedAmount,
         currency: debtCurrency,
@@ -516,6 +521,13 @@ export default function DeudasPage() {
                                 </div>
                               </div>
 
+                              {/* Comentario */}
+                              {debt.notes && (
+                                <p className="text-[12px] text-slate-600 dark:text-slate-300 bg-amber-50/70 dark:bg-amber-500/5 border border-amber-100 dark:border-amber-500/10 rounded-xl px-3 py-2 whitespace-pre-line break-words">
+                                  💬 {debt.notes}
+                                </p>
+                              )}
+
                               {/* Cuotas */}
                               {debt.n > 0 && (
                                 <div className="flex flex-col gap-1.5">
@@ -597,7 +609,7 @@ export default function DeudasPage() {
       {/* Add / Edit Debt Popup Modal */}
       {isFormOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 dark:bg-black/80 backdrop-blur-sm flex justify-center items-center p-4" onMouseDown={e => { if (e.target === e.currentTarget) setIsFormOpen(false); }}>
-          <div className="bg-white dark:bg-[#111] rounded-[2.5rem] border border-slate-200 dark:border-[#222] max-w-md w-full p-8 shadow-2xl flex flex-col gap-6 animate-in scale-in duration-300">
+          <div className="bg-white dark:bg-[#111] rounded-[2.5rem] border border-slate-200 dark:border-[#222] max-w-md w-full p-8 shadow-2xl flex flex-col gap-6 max-h-[90vh] overflow-y-auto animate-in scale-in duration-300">
             
             <div className="flex justify-between items-center">
               <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -736,6 +748,15 @@ export default function DeudasPage() {
                     </span>
                   );
                 })()}
+              </div>
+
+              {/* Comentario */}
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-wider">Comentario (opcional)</label>
+                <textarea value={debtNotes} onChange={(e) => setDebtNotes(e.target.value)} rows={3} maxLength={1000}
+                  placeholder="Ej: Se paga en la oficina de calle San Martín, pedir comprobante."
+                  className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-medium outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5] transition-colors resize-none" />
+                {debtNotes.length > 800 && <span className="text-[11px] text-slate-400 text-right">{debtNotes.length}/1000</span>}
               </div>
 
               {/* Deadline */}

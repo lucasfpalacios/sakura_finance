@@ -137,6 +137,13 @@ check(got["installments"] is None and got["installments_paid"] == 0, "quitar cuo
 single = c.post("/api/debts", json={"creditor": "Y", "amount": 5}, headers=H(t)).json()
 check(single["installments"] is None and single["installments_paid"] == 0, "deuda sin cuotas sigue igual")
 
+# Comentario en deudas
+dn = c.post("/api/debts", json={"creditor": "Aguas", "amount": 1000, "notes": "  Pedir factura en la oficina  "}, headers=H(t)).json()
+check(dn["notes"] == "Pedir factura en la oficina", "deuda con comentario (sin espacios sobrantes)")
+c.put(f"/api/debts/{dn['id']}", json={"notes": ""}, headers=H(t))
+check([x for x in c.get("/api/debts", headers=H(t)).json() if x["id"] == dn["id"]][0]["notes"] == "", "borrar el comentario")
+check(c.post("/api/debts", json={"creditor": "X", "amount": 1, "notes": "a" * 1001}, headers=H(t)).status_code == 422, "comentario de más de 1000 caracteres -> 422")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

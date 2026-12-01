@@ -5,7 +5,7 @@ import { useCurrency } from "../context/CurrencyContext";
 import Link from "next/link";
 import { FiPlus, FiTrash2, FiEdit2, FiX, FiCalendar, FiCheck } from "react-icons/fi";
 import { apiFetch } from "../../src/lib/api";
-import { Statement, nextStatements, statementARS, formatDay } from "../../src/lib/cards";
+import { Statement, nextStatements, remainingARS, formatDay } from "../../src/lib/cards";
 import { PageSkeleton } from "../../src/components/Skeleton";
 
 type Kind = "fixed" | "planned" | "goals";
@@ -51,6 +51,35 @@ const MONTH_OPTIONS = [1, 2, 3, 4, 5, 6, 9, 12, 18, 24, 36, 48, 60];
 const DEBT_BAR = "bg-sky-400";
 const CARDS_BAR = "bg-fuchsia-400";
 const CARDS_API = `${process.env.NEXT_PUBLIC_API_URL}/api/cards`;
+const REPORT_API = `${process.env.NEXT_PUBLIC_API_URL}/api/report`;
+
+// Mes anterior al actual (YYYY-MM): de ahí sale el ingreso que usa la planificación
+function monthLabelEs(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+}
+
+function previousMonth(): string {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+interface WalletCategory {
+  type?: string;
+  transactions?: { amount: number }[];
+  subcategories?: WalletCategory[];
+}
+
+// Suma los movimientos de las categorías de ingreso (incluye subcategorías)
+function sumIncome(cat: WalletCategory | null): number {
+  if (!cat) return 0;
+  return (cat.subcategories || []).reduce((total, sub) => {
+    const own = sub.type === "income" ? (sub.transactions || []).reduce((t, x) => t + x.amount, 0) : 0;
+    return total + own + sumIncome(sub);
+  }, 0);
+}
 
 // Textos y colores de cada sección
 const KIND_CONFIG: Record<Kind, {
@@ -116,9 +145,9 @@ export default function PlanificacionPage() {
   const [error, setError] = useState("");
 
   // Ingreso
-  const [editingIncome, setEditingIncome] = useState(false);
-  const [incomeInput, setIncomeInput] = useState("");
-  const [incomeCurrency, setIncomeCurrency] = useState<Cur>("ARS");
+  // Ingreso real del mes anterior (cargado en el Dashboard)
+  const prevMonth = previousMonth();
+  const [prevIncome, setPrevIncome] = useState(0);
 
   // Modal de alta/edición
   const [formKind, setFormKind] = useState<Kind | null>(null);
@@ -140,7 +169,10 @@ export default function PlanificacionPage() {
 
   const fetchPlan = async () => {
     try {
-      const [res, debtsRes, cardsRes] = await Promise.all([apiFetch(API), apiFetch(DEBTS_API), apiFetch(CARDS_API)]);
+      const [res, debtsRes, cardsRes, prevRes] = await Promise.all([
+        apiFetch(API), apiFetch(DEBTS_API), apiFetch(CARDS_API), apiFetch(`${REPORT_API}?month=${prevMonth}`),
+      ]);
+      if (prevRes.ok) setPrevIncome(sumIncome(await prevRes.json()));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setPlan(await res.json());
       // Si falla deudas, la planificación igual se muestra
@@ -166,7 +198,10 @@ export default function PlanificacionPage() {
   // ---- Cálculos (todo en ARS; formatCurrency convierte a la moneda elegida) ----
   const summary = useMemo(() => {
     if (!plan) return null;
-    const income = toARS(plan.monthly_income, plan.income_currency);
+    // Ingreso: lo que realmente entró el mes anterior. Si no hay movimientos, el último valor cargado a mano
+    const manualIncome = toARS(plan.monthly_income, plan.income_currency);
+    const incomeSource: "auto" | "manual" | "none" = prevIncome > 0 ? "auto" : manualIncome > 0 ? "manual" : "none";
+    const income = prevIncome > 0 ? prevIncome : manualIncome;
     // Gastos fijos del mes: lo pagado realmente si ya se registró, si no el estimado
     const month = new Date().toISOString().slice(0, 7);
     const fixed = plan.fixed.reduce((s, i) => s + toARS(i.payments?.[month] ?? i.amount, i.currency), 0);
@@ -217,31 +252,14 @@ export default function PlanificacionPage() {
 
     // Tarjetas: el próximo resumen a pagar de cada una
     const cardsNext = nextStatements(cardStatements);
-    const cardsMonthly = cardsNext.reduce((s, st) => s + statementARS(st, rates), 0);
+    // Lo que falta pagar del próximo resumen (descuenta pagos parciales)
+    const cardsMonthly = cardsNext.reduce((s, st) => s + remainingARS(st, rates), 0);
 
     const committed = fixed + plannedMonthly + goalsMonthly + debtsMonthly + cardsMonthly;
-    return { income, fixed, planned, plannedMonthly, goals, goalsMonthly, debtItems, debtsMonthly, debtsTotal, cardsNext, cardsMonthly, committed, free: income - committed };
-  }, [plan, debts, cardStatements, rates, toARS]);
+    return { income, incomeSource, fixed, planned, plannedMonthly, goals, goalsMonthly, debtItems, debtsMonthly, debtsTotal, cardsNext, cardsMonthly, committed, free: income - committed };
+  }, [plan, debts, cardStatements, rates, toARS, prevIncome]);
 
   // ---- Acciones ----
-  const openIncomeEdit = () => {
-    if (!plan) return;
-    setIncomeInput(plan.monthly_income ? String(plan.monthly_income) : "");
-    setIncomeCurrency(plan.income_currency);
-    setEditingIncome(true);
-  };
-
-  const saveIncome = async () => {
-    const value = parseFloat(incomeInput);
-    if (isNaN(value) || value < 0) return;
-    const res = await apiFetch(`${API}/income`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount: value, currency: incomeCurrency }),
-    });
-    if (res.ok) { setEditingIncome(false); fetchPlan(); }
-  };
-
   const openForm = (kind: Kind, item: PlanItem | null = null) => {
     setFormKind(kind);
     setEditingItem(item);
@@ -435,30 +453,15 @@ export default function PlanificacionPage() {
         <div className={`${card} p-6 flex flex-col gap-6`}>
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
-              <span className={label}>Ingreso mensual esperado</span>
-              {editingIncome ? (
-                <div className="flex flex-col sm:flex-row gap-2 mt-2">
-                  <input type="number" min="0" step="any" autoFocus value={incomeInput}
-                    onChange={e => setIncomeInput(e.target.value)}
-                    onKeyDown={e => e.key === "Enter" && saveIncome()}
-                    placeholder="Ej: 1500000" className={`${input} sm:w-48`} />
-                  {currencyToggle(incomeCurrency, setIncomeCurrency)}
-                  <div className="flex gap-2">
-                    <button onClick={saveIncome} title="Guardar"
-                      className="p-3 rounded-xl bg-emerald-500 text-white hover:opacity-90 cursor-pointer"><CheckIcon /></button>
-                    <button onClick={() => setEditingIncome(false)} title="Cancelar"
-                      className="p-3 rounded-xl bg-slate-100 dark:bg-[#222] text-slate-500 cursor-pointer"><XIcon /></button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 mt-1">
-                  <p className="text-3xl font-extrabold text-slate-900 dark:text-white">
-                    {plan.monthly_income ? formatCurrency(summary.income) : "Sin definir"}
-                  </p>
-                  <button onClick={openIncomeEdit} title="Editar ingreso"
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-pink-500 transition-all cursor-pointer"><EditIcon size={16} /></button>
-                </div>
-              )}
+              <span className={label}>Ingreso del mes anterior</span>
+              <p className="text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
+                {summary.incomeSource === "none" ? "Sin ingresos" : formatCurrency(summary.income)}
+              </p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1 max-w-md">
+                {summary.incomeSource === "auto" && <>Lo que entró en {monthLabelEs(prevMonth)}, según los ingresos del Dashboard.</>}
+                {summary.incomeSource === "manual" && <>No hay ingresos registrados en {monthLabelEs(prevMonth)}: se usa el último valor cargado.</>}
+                {summary.incomeSource === "none" && <>No hay ingresos registrados en {monthLabelEs(prevMonth)}. Cárgalos en el Dashboard (pestaña Ingresos).</>}
+              </p>
             </div>
             <div className="sm:text-right">
               <span className={label}>{overBudget ? "Te faltan por mes" : "Libre para ahorrar por mes"}</span>
@@ -502,7 +505,7 @@ export default function PlanificacionPage() {
             </div>
           )}
           {summary.income === 0 && (
-            <p className="text-xs text-slate-500 dark:text-slate-400">Carga tu ingreso mensual para ver cuánto te queda libre para ahorrar.</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Cuando cargues ingresos en el Dashboard, acá vas a ver cuánto te queda libre para ahorrar.</p>
           )}
         </div>
 

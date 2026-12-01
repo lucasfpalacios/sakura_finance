@@ -10,6 +10,8 @@ Reglas de resumen:
 - El vencimiento es el primer día de vencimiento posterior al cierre.
 - Una compra puede fijar a mano su primer resumen (statement_month = "YYYY-MM"),
   por ejemplo "esto lo pago en el resumen de diciembre", y entonces se ignora la fecha.
+- Pagos parciales: card["statement_payments"] = {"YYYY-MM": {"ars": x, "usd": y}} registra cuánto
+  se pagó de cada resumen. Si cubre el total, el resumen cuenta como pagado.
 """
 import calendar
 import re
@@ -89,6 +91,8 @@ def build_statements(cards: list[dict], purchases: list[dict]) -> list[dict]:
                     "total_ars": 0.0,
                     "total_usd": 0.0,
                     "paid": month in card.get("paid_statements", []),
+                    "paid_ars": 0.0,
+                    "paid_usd": 0.0,
                     "items": [],
                 }
             st = statements[key]
@@ -107,6 +111,12 @@ def build_statements(cards: list[dict], purchases: list[dict]) -> list[dict]:
         st["total_ars"] = round(st["total_ars"], 2)
         st["total_usd"] = round(st["total_usd"], 2)
         st["items"].sort(key=lambda i: i["date"])
+        pay = (by_id[st["card_id"]].get("statement_payments") or {}).get(st["month"]) or {}
+        st["paid_ars"] = float(pay.get("ars") or 0)
+        st["paid_usd"] = float(pay.get("usd") or 0)
+        # Lo pagado cubre el total (con margen de centavos) -> pagado
+        if (st["paid_ars"] or st["paid_usd"]) and st["paid_ars"] >= st["total_ars"] - 0.01 and st["paid_usd"] >= st["total_usd"] - 0.01:
+            st["paid"] = True
     return result
 
 
@@ -176,6 +186,11 @@ class PurchaseUpdateSchema(BaseModel):
 
 class PaidSchema(BaseModel):
     paid: bool
+
+
+class StatementPaymentSchema(BaseModel):
+    paid_ars: float = Field(default=0, ge=0)
+    paid_usd: float = Field(default=0, ge=0)
 
 
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -270,6 +285,22 @@ def add_purchase(card_id: str, body: PurchaseSchema, user: dict = Depends(get_cu
     data["purchases"].append(purchase)
     save(user["id"], data)
     return purchase
+
+
+@router.put("/{card_id}/statements/{month}/payment")
+def set_statement_payment(card_id: str, month: str, body: StatementPaymentSchema, user: dict = Depends(get_current_user)):
+    """Cuánto se pagó de un resumen (pago parcial o total). 0 y 0 = borrar el pago."""
+    _check_month(month)
+    data = load(user["id"])
+    card = find_card(data, card_id)
+    payments = dict(card.get("statement_payments") or {})
+    if body.paid_ars > 0 or body.paid_usd > 0:
+        payments[month] = {"ars": round(body.paid_ars, 2), "usd": round(body.paid_usd, 2)}
+    else:
+        payments.pop(month, None)
+    card["statement_payments"] = payments
+    save(user["id"], data)
+    return {"message": "Pago registrado"}
 
 
 @router.put("/{card_id}/statements/{month}")

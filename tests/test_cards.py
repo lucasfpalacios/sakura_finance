@@ -90,4 +90,21 @@ c.put(f"/api/cards/purchases/{auto['id']}", json={"statement_month":None}, heade
 stm = {s["month"]:s for s in c.get("/api/cards", headers=A).json()["statements"] if s["card_id"]==mp["id"]}
 check(stm["2026-12"]["total_ars"]==100, "statement_month null vuelve a automático")
 
+# Pago parcial de un resumen
+pc = c.post("/api/cards", json={"name":"Visa","closing_day":25,"due_day":5}, headers=A).json()
+c.post(f"/api/cards/{pc['id']}/purchases", json={"description":"Tele","amount":300000,"date":"2026-11-10"}, headers=A)
+c.post(f"/api/cards/{pc['id']}/purchases", json={"description":"Spotify","amount":10,"currency":"USD","date":"2026-11-10"}, headers=A)
+def st_of(month):
+    return {s["month"]:s for s in c.get("/api/cards", headers=A).json()["statements"] if s["card_id"]==pc["id"]}[month]
+c.put(f"/api/cards/{pc['id']}/statements/2026-11/payment", json={"paid_ars":100000}, headers=A)
+s1 = st_of("2026-11")
+check(s1["paid_ars"]==100000 and s1["paid_usd"]==0 and not s1["paid"], "pago parcial: registra lo pagado y sigue pendiente")
+c.put(f"/api/cards/{pc['id']}/statements/2026-11/payment", json={"paid_ars":300000,"paid_usd":10}, headers=A)
+check(st_of("2026-11")["paid"], "pago que cubre ARS y USD -> resumen pagado")
+c.put(f"/api/cards/{pc['id']}/statements/2026-11/payment", json={"paid_ars":0,"paid_usd":0}, headers=A)
+s1 = st_of("2026-11")
+check(s1["paid_ars"]==0 and not s1["paid"], "0 y 0 borra el pago")
+check(c.put(f"/api/cards/{pc['id']}/statements/2026-11/payment", json={"paid_ars":-1}, headers=A).status_code==422, "pago negativo -> 422")
+check(c.put(f"/api/cards/{pc['id']}/statements/2026-11/payment", json={"paid_ars":1}, headers=B).status_code==404, "otro usuario no registra pagos en tarjeta ajena")
+
 print("\nTARJETAS OK")

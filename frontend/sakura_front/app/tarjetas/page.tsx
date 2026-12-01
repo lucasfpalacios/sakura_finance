@@ -7,7 +7,7 @@ import { API_URL, apiFetch } from "../../src/lib/api";
 import {
   CardsData, CreditCard, CardPurchase, CardCurrency, Statement,
   CARD_COLORS, cardGradient, cardDebtARS, firstStatementMonth, formatDay, formatMoney,
-  monthLabel, statementDates, nextStatements, overdueStatements, shiftMonth, statementARS,
+  monthLabel, statementDates, nextStatements, overdueStatements, shiftMonth, remainingARS,
 } from "../../src/lib/cards";
 import { PageSkeleton } from "../../src/components/Skeleton";
 
@@ -82,7 +82,7 @@ export default function TarjetasPage() {
   };
 
   const statement: Statement | undefined = data?.statements.find(s => s.card_id === selectedId && s.month === viewMonth);
-  const totalUpcomingARS = upcoming.reduce((sum, s) => sum + statementARS(s, rates), 0);
+  const totalUpcomingARS = upcoming.reduce((sum, s) => sum + remainingARS(s, rates), 0);
 
   // ---- Tarjeta: alta / edición ----
   const openCardForm = (card: CreditCard | null = null) => {
@@ -183,12 +183,38 @@ export default function TarjetasPage() {
   };
 
   const togglePaid = async (st: Statement) => {
+    // Al desmarcar, también se borra el pago registrado (si no, seguiría contando como pagado)
+    if (st.paid && (st.paid_ars || st.paid_usd)) await saveStatementPayment(st, 0, 0, false);
     const res = await apiFetch(`${API}/${st.card_id}/statements/${st.month}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ paid: !st.paid }),
     });
     if (res.ok) fetchData();
+  };
+
+  // ---- Pago (parcial o total) de un resumen ----
+  // Resumen con el formulario de pago abierto ("cardId-month"); se cierra solo al cambiar de resumen
+  const [payFor, setPayFor] = useState<string | null>(null);
+  const [payArs, setPayArs] = useState("");
+  const [payUsd, setPayUsd] = useState("");
+
+  const openPayment = (st: Statement) => {
+    setPayArs(st.paid_ars ? String(st.paid_ars) : "");
+    setPayUsd(st.paid_usd ? String(st.paid_usd) : "");
+    setPayFor(`${st.card_id}-${st.month}`);
+  };
+
+  const saveStatementPayment = async (st: Statement, ars: number, usd: number, refresh = true) => {
+    const res = await apiFetch(`${API}/${st.card_id}/statements/${st.month}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paid_ars: ars, paid_usd: usd }),
+    });
+    if (res.ok) {
+      setPayFor(null);
+      if (refresh) fetchData();
+    }
   };
 
   // ---- UI ----
@@ -280,7 +306,7 @@ export default function TarjetasPage() {
                     <div>
                       <p className="text-[10px] font-bold uppercase tracking-wider text-white/70">Próximo resumen</p>
                       {next
-                        ? <p className="text-xl font-extrabold">{formatCurrency(statementARS(next, rates))}</p>
+                        ? <p className="text-xl font-extrabold">{formatCurrency(remainingARS(next, rates))}</p>
                         : <p className="text-sm font-bold text-white/90 py-1">Sin cuotas pendientes</p>}
                     </div>
                     <div className="flex justify-between items-end gap-3 text-[11px] font-semibold text-white/85">
@@ -346,6 +372,64 @@ export default function TarjetasPage() {
                         );
                       })}
                     </div>
+
+                    {/* Cuánto pagaste de este resumen */}
+                    {(() => {
+                      const totalARS = statement.total_ars + statement.total_usd * (rates.USD || 1);
+                      const paidARS = (statement.paid_ars || 0) + (statement.paid_usd || 0) * (rates.USD || 1);
+                      const pct = totalARS > 0 ? Math.min(100, (paidARS / totalARS) * 100) : 0;
+                      const left = remainingARS(statement, rates);
+                      const hasPayment = (statement.paid_ars || 0) > 0 || (statement.paid_usd || 0) > 0;
+                      return (
+                        <div className="flex flex-col gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-[#161616] border border-slate-100 dark:border-[#222]/50">
+                          <div className="flex flex-wrap justify-between items-baseline gap-2">
+                            <span className={label}>Lo que pagaste</span>
+                            {hasPayment && (
+                              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                {statement.paid_ars > 0 && formatMoney(statement.paid_ars, "ARS")}{statement.paid_ars > 0 && statement.paid_usd > 0 && " + "}{statement.paid_usd > 0 && formatMoney(statement.paid_usd, "USD")}
+                                {" "}· {pct.toFixed(0)}%
+                              </span>
+                            )}
+                          </div>
+                          {hasPayment && (
+                            <>
+                              <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-[#222] overflow-hidden">
+                                <div className="h-full rounded-full bg-emerald-400 transition-all duration-500" style={{ width: `${pct}%` }} />
+                              </div>
+                              <p className={`text-xs font-bold ${left > 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                                {left > 0 ? `Te falta pagar ${formatCurrency(left)}` : "¡Resumen saldado! 🎉"}
+                              </p>
+                            </>
+                          )}
+                          {payFor === `${statement.card_id}-${statement.month}` ? (
+                            <div className="flex flex-col gap-2">
+                              <div className="grid grid-cols-2 gap-2">
+                                <input type="number" min={0} step="any" inputMode="decimal" autoFocus value={payArs} onChange={e => setPayArs(e.target.value)}
+                                  placeholder={`ARS (de ${formatMoney(statement.total_ars, "ARS")})`} className={`${input} text-right bg-white dark:bg-[#111]`} />
+                                <input type="number" min={0} step="any" inputMode="decimal" value={payUsd} onChange={e => setPayUsd(e.target.value)}
+                                  placeholder={`USD (de ${formatMoney(statement.total_usd, "USD")})`} className={`${input} text-right bg-white dark:bg-[#111]`} />
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <button onClick={() => saveStatementPayment(statement, Number(payArs) || 0, Number(payUsd) || 0)}
+                                  className={`px-4 py-2 text-xs ${primaryBtn}`}>Guardar pago</button>
+                                <button onClick={() => { setPayArs(String(statement.total_ars || "")); setPayUsd(String(statement.total_usd || "")); }}
+                                  className="px-3 py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-pink-500 cursor-pointer">Pagué el total</button>
+                                <button onClick={() => setPayFor(null)} className="px-3 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-slate-600 cursor-pointer">Cancelar</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-3">
+                              <button onClick={() => openPayment(statement)} className="text-xs font-bold text-pink-500 dark:text-[#FFB7C5] hover:underline cursor-pointer">
+                                {hasPayment ? "Editar lo pagado" : "+ Registrar cuánto pagué"}
+                              </button>
+                              {hasPayment && (
+                                <button onClick={() => saveStatementPayment(statement, 0, 0)} className="text-xs font-bold text-slate-400 hover:text-red-500 cursor-pointer">Quitar</button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <button onClick={() => togglePaid(statement)}
                       className={`self-start flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-bold transition-all cursor-pointer ${statement.paid ? "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "border border-slate-200 dark:border-[#222] text-slate-600 dark:text-slate-300 hover:border-emerald-300"}`}>

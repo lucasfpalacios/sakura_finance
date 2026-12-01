@@ -43,6 +43,8 @@ export interface Statement {
   total_ars: number;
   total_usd: number;
   paid: boolean;
+  paid_ars: number; // cuánto se pagó del resumen (pago parcial o total)
+  paid_usd: number;
   items: StatementItem[];
 }
 
@@ -57,6 +59,14 @@ type Rates = Partial<Record<"ARS" | "USD" | "EUR", number>>;
 /** Total de un resumen en ARS (USD convertido con la cotización actual). */
 export function statementARS(st: Statement, rates: Rates): number {
   return st.total_ars + st.total_usd * (rates.USD || 1);
+}
+
+/** Lo que falta pagar de un resumen en ARS (total menos lo ya pagado). */
+export function remainingARS(st: Statement, rates: Rates): number {
+  if (st.paid) return 0;
+  const ars = Math.max(0, st.total_ars - (st.paid_ars || 0));
+  const usd = Math.max(0, st.total_usd - (st.paid_usd || 0));
+  return ars + usd * (rates.USD || 1);
 }
 
 /** Total en ARS de las cuotas de un mes (resúmenes que cierran ese mes), todas las tarjetas. */
@@ -87,7 +97,7 @@ export function overdueStatements(statements: Statement[]): Statement[] {
 export function cardDebtARS(statements: Statement[], cardId: string, rates: Rates): number {
   return statements
     .filter(s => s.card_id === cardId && !s.paid)
-    .reduce((sum, s) => sum + statementARS(s, rates), 0);
+    .reduce((sum, s) => sum + remainingARS(s, rates), 0);
 }
 
 /** Mes (YYYY-MM) del primer resumen de una compra, igual que el backend. */

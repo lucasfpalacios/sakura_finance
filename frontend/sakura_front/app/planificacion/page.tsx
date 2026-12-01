@@ -39,6 +39,8 @@ interface Debt {
   due_date: string | null;   // fecha en que se tomó la deuda
   deadline?: string | null;  // vencimiento (null = sin plazo)
   status: "pending" | "paid";
+  installments?: number | null;  // cuotas definidas en Deudas (null = pago único)
+  installments_paid?: number;
 }
 
 const API = `${process.env.NEXT_PUBLIC_API_URL}/api/planning`;
@@ -194,13 +196,18 @@ export default function PlanificacionPage() {
     const goalsMonthly = goals.reduce((s, i) => s + i.monthly, 0);
 
     const debtItems = debts.filter(d => d.status === "pending").map(d => {
-      const months = plan.debt_months?.[d.id] ?? 0;
-      const monthly = months > 0 ? toARS(d.amount, d.currency) / months : 0;
+      // En cuotas (cargadas en Deudas): el plazo son las cuotas que faltan y la cuota sale sola
+      const n = d.installments && d.installments > 1 ? d.installments : 0;
+      const paid = n ? Math.min(d.installments_paid || 0, n) : 0;
+      const byInstallments = n > 0;
+      const amount = n ? (d.amount * (n - paid)) / n : d.amount; // lo que falta pagar
+      const months = byInstallments ? Math.max(1, n - paid) : (plan.debt_months?.[d.id] ?? 0);
+      const monthly = months > 0 ? toARS(amount, d.currency) / months : 0;
       // Solo se compara contra el vencimiento si la deuda tiene uno
       const dueMonths = d.deadline ? Math.max(1, monthsUntil(d.deadline)) : null;
       const overdue = !!d.deadline && isPast(d.deadline);
       const lateVsDue = !overdue && months > 0 && dueMonths !== null && months > dueMonths;
-      return { ...d, months, monthly, dueMonths, overdue, lateVsDue };
+      return { ...d, amount, byInstallments, n, paid, months, monthly, dueMonths, overdue, lateVsDue };
     });
     const debtsMonthly = debtItems.reduce((s, d) => s + d.monthly, 0);
     const debtsTotal = debtItems.reduce((s, d) => s + toARS(d.amount, d.currency), 0);
@@ -657,16 +664,22 @@ export default function PlanificacionPage() {
                         </div>
                       </div>
                       <div className="flex justify-between items-center gap-3">
-                        <select
-                          value={d.months || ""}
-                          onChange={e => setDebtMonths(d.id, e.target.value ? Number(e.target.value) : null)}
-                          className="px-3 py-2 bg-white dark:bg-[#111] border border-slate-200 dark:border-[#222] rounded-xl text-xs font-bold outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5] cursor-pointer"
-                        >
-                          <option value="">Elegir plazo…</option>
-                          {options.map(m => (
-                            <option key={m} value={m}>{m} {m === 1 ? "mes" : "meses"}</option>
-                          ))}
-                        </select>
+                        {d.byInstallments ? (
+                          <span className="px-3 py-2 rounded-xl bg-white dark:bg-[#111] border border-slate-200 dark:border-[#222] text-xs font-bold text-slate-700 dark:text-slate-200" title="Las cuotas se editan en Deudas">
+                            Cuota {d.paid + 1} de {d.n}
+                          </span>
+                        ) : (
+                          <select
+                            value={d.months || ""}
+                            onChange={e => setDebtMonths(d.id, e.target.value ? Number(e.target.value) : null)}
+                            className="px-3 py-2 bg-white dark:bg-[#111] border border-slate-200 dark:border-[#222] rounded-xl text-xs font-bold outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5] cursor-pointer"
+                          >
+                            <option value="">Elegir plazo…</option>
+                            {options.map(m => (
+                              <option key={m} value={m}>{m} {m === 1 ? "mes" : "meses"}</option>
+                            ))}
+                          </select>
+                        )}
                         <span className="text-xs font-semibold text-sky-600 dark:text-sky-400 text-right">
                           {d.months > 0 ? `${formatOriginal(viewAmount / d.months, viewCur)}/mes` : <span className="text-slate-400">Elige un plazo para calcular</span>}
                         </span>

@@ -25,6 +25,8 @@ interface Debt {
   due_date: string | null;
   deadline?: string | null;
   status: "pending" | "paid";
+  installments?: number | null;   // en cuántas cuotas se paga (null = pago único)
+  installments_paid?: number;     // cuántas cuotas ya se pagaron
 }
 
 export default function DeudasPage() {
@@ -43,6 +45,8 @@ export default function DeudasPage() {
   const [description, setDescription] = useState("");
   const [debtDate, setDebtDate] = useState("");
   const [debtDeadline, setDebtDeadline] = useState("");
+  const [debtInstallments, setDebtInstallments] = useState("");
+  const [debtInstPaid, setDebtInstPaid] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Currency Dropdown States
@@ -99,6 +103,8 @@ export default function DeudasPage() {
     setDescription("");
     setDebtDate("");
     setDebtDeadline("");
+    setDebtInstallments("");
+    setDebtInstPaid("");
     setIsFormOpen(true);
   };
 
@@ -110,6 +116,8 @@ export default function DeudasPage() {
     setDescription(debt.description);
     setDebtDate(debt.due_date || "");
     setDebtDeadline(debt.deadline || "");
+    setDebtInstallments(debt.installments ? String(debt.installments) : "");
+    setDebtInstPaid(debt.installments_paid ? String(debt.installments_paid) : "");
     setIsFormOpen(true);
   };
 
@@ -118,9 +126,15 @@ export default function DeudasPage() {
     const parsedAmount = parseFloat(amount);
     if (!creditor.trim() || isNaN(parsedAmount) || parsedAmount <= 0) return;
 
+    const instN = parseInt(debtInstallments) || 0;
+    const instPaid = Math.min(parseInt(debtInstPaid) || 0, instN);
+
     setIsSubmitting(true);
     try {
       const body = {
+        // Cuotas: null = pago único
+        installments: instN > 1 ? instN : null,
+        installments_paid: instN > 1 ? instPaid : 0,
         creditor,
         amount: parsedAmount,
         currency: debtCurrency,
@@ -187,15 +201,45 @@ export default function DeudasPage() {
     }
   };
 
+  // Registrar una cuota pagada; con la última, la deuda queda saldada
+  const handlePayInstallment = async (debt: Debt) => {
+    if (!debt.installments) return;
+    const paid = Math.min((debt.installments_paid || 0) + 1, debt.installments);
+    const done = paid >= debt.installments;
+    try {
+      const res = await apiFetch(`${process.env.NEXT_PUBLIC_API_URL}/api/debts/${debt.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(done ? { installments_paid: paid, status: "paid" } : { installments_paid: paid }),
+      });
+      if (res.ok) {
+        await fetchDebts();
+        setSuccessMessage(done ? "¡Última cuota pagada, deuda saldada!" : `Cuota ${paid} de ${debt.installments} registrada.`);
+        setTimeout(() => setSuccessMessage(""), 2500);
+      }
+    } catch (err) {
+      console.error("Error al registrar la cuota:", err);
+    }
+  };
+
   // Conversions & Calculations in ARS base
   const debtsComputed = useMemo(() => {
     return debts.map(d => {
       // Calculate ARS value
       const rate = rates[d.currency as "ARS" | "USD" | "EUR"] || 1;
       const amountARS = d.amount * rate;
+      const n = d.installments && d.installments > 1 ? d.installments : 0;
+      const paidCount = n ? Math.min(d.installments_paid || 0, n) : 0;
+      const installmentAmount = n ? d.amount / n : 0;
+      const remaining = n ? d.amount - installmentAmount * paidCount : d.amount;
       return {
         ...d,
-        amountARS
+        amountARS,
+        n,
+        paidCount,
+        installmentAmount,
+        remaining,
+        remainingARS: remaining * rate,
       };
     });
   }, [debts, rates]);
@@ -204,13 +248,15 @@ export default function DeudasPage() {
   const totalPendingARS = useMemo(() => {
     return debtsComputed
       .filter(d => d.status === "pending")
-      .reduce((sum, d) => sum + d.amountARS, 0);
+      .reduce((sum, d) => sum + d.remainingARS, 0);
   }, [debtsComputed]);
 
   const totalPaidARS = useMemo(() => {
     return debtsComputed
       .filter(d => d.status === "paid")
-      .reduce((sum, d) => sum + d.amountARS, 0);
+      .reduce((sum, d) => sum + d.amountARS, 0)
+      // + lo ya pagado en cuotas de deudas pendientes
+      + debtsComputed.filter(d => d.status === "pending").reduce((sum, d) => sum + (d.amountARS - d.remainingARS), 0);
   }, [debtsComputed]);
 
   // Settlement percentage
@@ -470,6 +516,29 @@ export default function DeudasPage() {
                                 </div>
                               </div>
 
+                              {/* Cuotas */}
+                              {debt.n > 0 && (
+                                <div className="flex flex-col gap-1.5">
+                                  <div className="flex justify-between items-center text-[11px] font-semibold">
+                                    <span className="text-slate-500 dark:text-slate-400">
+                                      {debt.paidCount >= debt.n ? `${debt.n} cuotas pagadas` : `Cuota ${debt.paidCount + 1} de ${debt.n}`} · {new Intl.NumberFormat(debt.currency === "ARS" ? "es-AR" : "en-US", { style: "currency", currency: debt.currency, minimumFractionDigits: debt.currency === "ARS" ? 0 : 2, maximumFractionDigits: 2 }).format(debt.installmentAmount)}/mes
+                                    </span>
+                                    {debt.status === "pending" && debt.paidCount > 0 && (
+                                      <span className="text-slate-400">Quedan {new Intl.NumberFormat(debt.currency === "ARS" ? "es-AR" : "en-US", { style: "currency", currency: debt.currency, minimumFractionDigits: debt.currency === "ARS" ? 0 : 2, maximumFractionDigits: 2 }).format(debt.remaining)}</span>
+                                    )}
+                                  </div>
+                                  <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-[#2b2b2b] overflow-hidden">
+                                    <div className="h-full rounded-full bg-emerald-400 transition-all duration-500" style={{ width: `${(debt.paidCount / debt.n) * 100}%` }} />
+                                  </div>
+                                  {debt.status === "pending" && debt.paidCount < debt.n && (
+                                    <button onClick={() => handlePayInstallment(debt)}
+                                      className="self-start text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer">
+                                      ✓ Pagué la cuota {debt.paidCount + 1}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
                               {/* Card Actions */}
                               <div className="flex justify-between items-center border-t border-slate-200 dark:border-[#2b2b2b] pt-3 mt-1">
                                 <div className="flex gap-2">
@@ -642,6 +711,31 @@ export default function DeudasPage() {
                     className="w-full pl-11 pr-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-semibold outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5] transition-colors cursor-pointer"
                   />
                 </div>
+              </div>
+
+              {/* Cuotas */}
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-wider">¿En cuotas? (opcional)</label>
+                <div className="grid grid-cols-2 gap-3">
+                  <input type="number" min={1} max={120} step={1} inputMode="numeric" value={debtInstallments}
+                    onChange={(e) => setDebtInstallments(e.target.value)} placeholder="Cantidad de cuotas"
+                    className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-semibold outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5] transition-colors text-right" />
+                  <input type="number" min={0} max={parseInt(debtInstallments) || 0} step={1} inputMode="numeric" value={debtInstPaid}
+                    onChange={(e) => setDebtInstPaid(e.target.value)} placeholder="Ya pagadas" disabled={(parseInt(debtInstallments) || 0) <= 1}
+                    className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-semibold outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5] transition-colors text-right disabled:opacity-40" />
+                </div>
+                {(() => {
+                  const n = parseInt(debtInstallments) || 0;
+                  const total = parseFloat(amount) || 0;
+                  if (n <= 1 || total <= 0) return <span className="text-[11px] text-slate-400">Vacío = pago único. Ej: 12 si la pagas en 12 cuotas.</span>;
+                  const paid = Math.min(parseInt(debtInstPaid) || 0, n);
+                  const fmt = (v: number) => new Intl.NumberFormat(debtCurrency === "ARS" ? "es-AR" : "en-US", { style: "currency", currency: debtCurrency, minimumFractionDigits: debtCurrency === "ARS" ? 0 : 2, maximumFractionDigits: 2 }).format(v);
+                  return (
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#161616] rounded-xl px-3 py-2">
+                      {n} cuotas de {fmt(total / n)} por mes{paid > 0 ? ` · te quedan ${n - paid} (${fmt((total / n) * (n - paid))})` : ""}
+                    </span>
+                  );
+                })()}
               </div>
 
               {/* Deadline */}

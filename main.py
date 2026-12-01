@@ -81,6 +81,8 @@ class DebtSchema(BaseModel):
     due_date: Optional[str] = None
     status: Literal["pending", "paid"] = "pending"
     deadline: Optional[str] = None
+    installments: Optional[int] = Field(default=None, ge=1, le=120)
+    installments_paid: int = Field(default=0, ge=0, le=120)
 
 
 class DebtUpdateSchema(BaseModel):
@@ -91,6 +93,13 @@ class DebtUpdateSchema(BaseModel):
     due_date: Optional[str] = None
     status: Optional[Literal["pending", "paid"]] = None
     deadline: Optional[str] = None
+    installments: Optional[int] = Field(default=None, ge=1, le=120)
+    installments_paid: Optional[int] = Field(default=None, ge=0, le=120)
+
+
+def _check_installments(installments: Optional[int], paid: Optional[int]) -> None:
+    if installments and paid and paid > installments:
+        raise HTTPException(status_code=400, detail="Las cuotas pagadas no pueden superar el total de cuotas.")
 
 
 PlanKind = Literal["fixed", "planned", "goals"]
@@ -249,7 +258,10 @@ def add_debt(data: DebtSchema, user: dict = CurrentUser):
         data.creditor, data.amount, data.currency,
         data.description, data.due_date, data.status,
         deadline=data.deadline,
+        installments=data.installments if (data.installments or 0) > 1 else None,
+        installments_paid=data.installments_paid if (data.installments or 0) > 1 else 0,
     )
+    _check_installments(debt.installments, debt.installments_paid)
     get_db()["debts"].insert_one({**debt.to_dict(), "user_id": user["id"]})
     return debt.to_dict()
 
@@ -260,6 +272,14 @@ def update_debt(debt_id: str, data: DebtUpdateSchema, user: dict = CurrentUser):
     # deadline=null enviado explícitamente significa "sin vencimiento"
     if "deadline" in data.model_fields_set:
         updates["deadline"] = data.deadline
+    # installments=null o 1 explícito = pago único (se borran las cuotas)
+    if "installments" in data.model_fields_set and (data.installments or 0) <= 1:
+        updates["installments"] = None
+        updates["installments_paid"] = 0
+    if "installments" in updates or "installments_paid" in updates:
+        current = get_db()["debts"].find_one({"id": debt_id, "user_id": user["id"]}) or {}
+        _check_installments(updates.get("installments", current.get("installments")),
+                            updates.get("installments_paid", current.get("installments_paid", 0)))
     if not updates:
         raise HTTPException(status_code=400, detail="Sin cambios para aplicar")
     result = get_db()["debts"].update_one({"id": debt_id, "user_id": user["id"]}, {"$set": updates})

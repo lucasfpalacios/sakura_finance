@@ -122,6 +122,21 @@ c.post("/api/auth/google", json={"credential": "owner"})
 check(c.get("/api/auth/me", headers=H(t)).json()["picture"] == pic, "Google no pisa la foto propia")
 check(c.put("/api/auth/profile", json={"picture": "https://evil.com/x.png"}, headers=H(t)).status_code == 400, "foto que no es data URL -> 400")
 
+# Deudas en cuotas
+dq = c.post("/api/debts", json={"creditor": "Aguas Provinciales", "amount": 120000, "installments": 12, "installments_paid": 2}, headers=H(t)).json()
+check(dq["installments"] == 12 and dq["installments_paid"] == 2, "deuda en 12 cuotas con 2 pagadas")
+check(c.post("/api/debts", json={"creditor": "X", "amount": 10, "installments": 3, "installments_paid": 5}, headers=H(t)).status_code == 400, "pagadas > total -> 400")
+check(c.post("/api/debts", json={"creditor": "X", "amount": 10, "installments": 0}, headers=H(t)).status_code == 422, "0 cuotas -> 422")
+c.put(f"/api/debts/{dq['id']}", json={"installments_paid": 3}, headers=H(t))
+got = [x for x in c.get("/api/debts", headers=H(t)).json() if x["id"] == dq["id"]][0]
+check(got["installments_paid"] == 3 and got["installments"] == 12, "registrar una cuota pagada")
+check(c.put(f"/api/debts/{dq['id']}", json={"installments_paid": 13}, headers=H(t)).status_code == 400, "editar pagadas > total -> 400")
+c.put(f"/api/debts/{dq['id']}", json={"installments": None}, headers=H(t))
+got = [x for x in c.get("/api/debts", headers=H(t)).json() if x["id"] == dq["id"]][0]
+check(got["installments"] is None and got["installments_paid"] == 0, "quitar cuotas = pago único")
+single = c.post("/api/debts", json={"creditor": "Y", "amount": 5}, headers=H(t)).json()
+check(single["installments"] is None and single["installments_paid"] == 0, "deuda sin cuotas sigue igual")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

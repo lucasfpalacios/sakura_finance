@@ -28,6 +28,7 @@ interface Debt {
   installments?: number | null;   // en cuántas cuotas se paga (null = pago único)
   installments_paid?: number;     // cuántas cuotas ya se pagaron
   notes?: string;                 // comentario libre
+  payments?: { id: string; date: string; amount: number }[]; // pagos registrados a mano
 }
 
 export default function DeudasPage() {
@@ -206,6 +207,38 @@ export default function DeudasPage() {
     }
   };
 
+  // ---- Pagos registrados a mano (se descuentan de lo que falta) ----
+  const [payingDebt, setPayingDebt] = useState<string | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+
+  const handleAddPayment = async (debt: Debt) => {
+    const value = parseFloat(payAmount);
+    if (isNaN(value) || value <= 0) return;
+    try {
+      const res = await apiFetch(`${process.env.NEXT_PUBLIC_API_URL}/api/debts/${debt.id}/payments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: value }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPayingDebt(null);
+        setPayAmount("");
+        await fetchDebts();
+        setSuccessMessage(data.status === "paid" ? "¡Pago registrado, deuda saldada!" : "Pago registrado.");
+        setTimeout(() => setSuccessMessage(""), 2500);
+      }
+    } catch (err) {
+      console.error("Error al registrar el pago:", err);
+    }
+  };
+
+  const handleDeletePayment = async (debt: Debt, paymentId: string) => {
+    if (!confirm("¿Borrar este pago?")) return;
+    const res = await apiFetch(`${process.env.NEXT_PUBLIC_API_URL}/api/debts/${debt.id}/payments/${paymentId}`, { method: "DELETE" });
+    if (res.ok) fetchDebts();
+  };
+
   // Registrar una cuota pagada; con la última, la deuda queda saldada
   const handlePayInstallment = async (debt: Debt) => {
     if (!debt.installments) return;
@@ -236,7 +269,9 @@ export default function DeudasPage() {
       const n = d.installments && d.installments > 1 ? d.installments : 0;
       const paidCount = n ? Math.min(d.installments_paid || 0, n) : 0;
       const installmentAmount = n ? d.amount / n : 0;
-      const remaining = n ? d.amount - installmentAmount * paidCount : d.amount;
+      const paymentsSum = (d.payments || []).reduce((sum, p) => sum + p.amount, 0);
+      // Lo que falta: total - cuotas marcadas - pagos registrados
+      const remaining = Math.max(0, d.amount - installmentAmount * paidCount - paymentsSum);
       return {
         ...d,
         amountARS,
@@ -245,6 +280,7 @@ export default function DeudasPage() {
         installmentAmount,
         remaining,
         remainingARS: remaining * rate,
+        paymentsSum,
       };
     });
   }, [debts, rates]);
@@ -550,6 +586,59 @@ export default function DeudasPage() {
                                   )}
                                 </div>
                               )}
+
+                              {/* Pagos registrados */}
+                              {(debt.status === "pending" || (debt.payments || []).length > 0) && (() => {
+                                const fmt = (v: number) => new Intl.NumberFormat(debt.currency === "ARS" ? "es-AR" : "en-US", { style: "currency", currency: debt.currency, minimumFractionDigits: debt.currency === "ARS" ? 0 : 2, maximumFractionDigits: 2 }).format(v);
+                                const payments = [...(debt.payments || [])].sort((a, b) => b.date.localeCompare(a.date));
+                                const paidPct = debt.amount > 0 ? Math.min(100, ((debt.amount - debt.remaining) / debt.amount) * 100) : 0;
+                                return (
+                                  <div className="flex flex-col gap-2">
+                                    {payments.length > 0 && (
+                                      <>
+                                        <div className="flex justify-between items-center text-[11px] font-semibold">
+                                          <span className="text-emerald-600 dark:text-emerald-400">Pagaste {fmt(debt.amount - debt.remaining)}</span>
+                                          {debt.status === "pending" && <span className="text-slate-400">Quedan {fmt(debt.remaining)}</span>}
+                                        </div>
+                                        {debt.n === 0 && (
+                                          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-[#2b2b2b] overflow-hidden">
+                                            <div className="h-full rounded-full bg-emerald-400 transition-all duration-500" style={{ width: `${paidPct}%` }} />
+                                          </div>
+                                        )}
+                                        <ul className="flex flex-col gap-1">
+                                          {payments.map(p => (
+                                            <li key={p.id} className="flex justify-between items-center text-[11px] text-slate-500 dark:text-slate-400">
+                                              <span>{new Date(p.date + "T12:00:00").toLocaleDateString("es-AR", { day: "numeric", month: "short", year: "numeric" })}</span>
+                                              <span className="flex items-center gap-2">
+                                                <span className="font-bold text-slate-700 dark:text-slate-200">{fmt(p.amount)}</span>
+                                                <button onClick={() => handleDeletePayment(debt, p.id)} title="Borrar pago" className="text-slate-300 hover:text-red-500 cursor-pointer">✕</button>
+                                              </span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      </>
+                                    )}
+                                    {debt.status === "pending" && (payingDebt === debt.id ? (
+                                      <div className="flex items-center gap-2">
+                                        <input type="number" min={0} step="any" inputMode="decimal" autoFocus value={payAmount}
+                                          onChange={e => setPayAmount(e.target.value)}
+                                          onKeyDown={e => { if (e.key === "Enter") handleAddPayment(debt); if (e.key === "Escape") setPayingDebt(null); }}
+                                          placeholder={`Monto (${debt.currency})`}
+                                          className="flex-1 min-w-0 px-3 py-2 bg-white dark:bg-[#111] border border-slate-200 dark:border-[#222] rounded-xl text-sm font-bold text-right outline-none focus:border-pink-400 dark:focus:border-[#FFB7C5]" />
+                                        <button onClick={() => handleAddPayment(debt)} title="Guardar pago"
+                                          className="px-3 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold hover:opacity-90 cursor-pointer">Guardar</button>
+                                        <button onClick={() => setPayingDebt(null)} title="Cancelar"
+                                          className="px-2 py-2 rounded-xl text-slate-400 hover:text-slate-600 text-xs cursor-pointer">✕</button>
+                                      </div>
+                                    ) : (
+                                      <button onClick={() => { setPayingDebt(debt.id); setPayAmount(""); }}
+                                        className="self-start text-[11px] font-bold text-pink-500 dark:text-[#FFB7C5] hover:underline cursor-pointer">
+                                        + Registrar pago
+                                      </button>
+                                    ))}
+                                  </div>
+                                );
+                              })()}
 
                               {/* Card Actions */}
                               <div className="flex justify-between items-center border-t border-slate-200 dark:border-[#2b2b2b] pt-3 mt-1">

@@ -42,6 +42,7 @@ interface Debt {
   status: "pending" | "paid";
   installments?: number | null;  // cuotas definidas en Deudas (null = pago único)
   installments_paid?: number;
+  payments?: { id: string; date: string; amount: number }[]; // pagos registrados en Deudas
 }
 
 const API = `${process.env.NEXT_PUBLIC_API_URL}/api/planning`;
@@ -238,7 +239,9 @@ export default function PlanificacionPage() {
       const n = d.installments && d.installments > 1 ? d.installments : 0;
       const paid = n ? Math.min(d.installments_paid || 0, n) : 0;
       const byInstallments = n > 0;
-      const amount = n ? (d.amount * (n - paid)) / n : d.amount; // lo que falta pagar
+      const paymentsSum = (d.payments || []).reduce((t, p) => t + p.amount, 0);
+      // Lo que falta pagar: descuenta cuotas marcadas y pagos registrados
+      const amount = Math.max(0, (n ? (d.amount * (n - paid)) / n : d.amount) - paymentsSum);
       const months = byInstallments ? Math.max(1, n - paid) : (plan.debt_months?.[d.id] ?? 0);
       const monthly = months > 0 ? toARS(amount, d.currency) / months : 0;
       // Solo se compara contra el vencimiento si la deuda tiene uno
@@ -269,11 +272,17 @@ export default function PlanificacionPage() {
     const cardsReal = cardsDue.reduce((s, st) => s + (st.paid
       ? st.total_ars + st.total_usd * usd
       : (st.paid_ars || 0) + (st.paid_usd || 0) * usd), 0);
+    // Deudas: pagos registrados este mes vs. lo que tocaba pagar (cuota pendiente + lo ya pagado)
+    const debtsReal = debts.reduce((t, d) => t + (d.payments || [])
+      .filter(p => p.date.slice(0, 7) === month)
+      .reduce((u, p) => u + toARS(p.amount, d.currency), 0), 0);
+    const debtsPlanned = debtsMonthly + debtsReal;
     const real = {
       fixedPlanned, fixedReal, fixedRealEstimate, fixedPaidCount: paidFixed.length, fixedCount: plan.fixed.length,
       cardsPlanned, cardsReal, cardsCount: cardsDue.length,
-      planned: fixedPlanned + cardsPlanned,
-      paid: fixedReal + cardsReal,
+      debtsPlanned, debtsReal,
+      planned: fixedPlanned + cardsPlanned + debtsPlanned,
+      paid: fixedReal + cardsReal + debtsReal,
     };
 
     return { income, incomeSource, fixed, planned, plannedMonthly, goals, goalsMonthly, debtItems, debtsMonthly, debtsTotal, cardsNext, cardsMonthly, committed, free: income - committed, real };
@@ -518,7 +527,7 @@ export default function PlanificacionPage() {
                 ))}
               </div>
               {/* Planificado vs. real: lo que se registró como pagado este mes */}
-              {(summary.real.fixedCount > 0 || summary.real.cardsCount > 0) && (() => {
+              {(summary.real.fixedCount > 0 || summary.real.cardsCount > 0 || summary.real.debtsPlanned > 0) && (() => {
                 const r = summary.real;
                 const fixedDiff = r.fixedReal - r.fixedRealEstimate;
                 const left = Math.max(0, r.planned - r.paid);
@@ -534,7 +543,7 @@ export default function PlanificacionPage() {
                     <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-[#222] overflow-hidden">
                       <div className="h-full rounded-full bg-emerald-400 transition-all duration-500" style={{ width: `${pct}%` }} />
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                       {r.fixedCount > 0 && (
                         <div className="flex flex-col gap-0.5">
                           <span className="font-bold text-slate-500 dark:text-slate-400">Gastos fijos · {r.fixedPaidCount} de {r.fixedCount} pagados</span>
@@ -550,6 +559,12 @@ export default function PlanificacionPage() {
                         <div className="flex flex-col gap-0.5">
                           <span className="font-bold text-slate-500 dark:text-slate-400">Tarjetas · resúmenes que vencen este mes</span>
                           <span className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(r.cardsReal)} <span className="text-slate-400 font-semibold">de {formatCurrency(r.cardsPlanned)}</span></span>
+                        </div>
+                      )}
+                      {r.debtsPlanned > 0 && (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">Deudas · pagos de este mes</span>
+                          <span className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(r.debtsReal)} <span className="text-slate-400 font-semibold">de {formatCurrency(r.debtsPlanned)}</span></span>
                         </div>
                       )}
                       <div className="flex flex-col gap-0.5">

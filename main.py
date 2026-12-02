@@ -1,3 +1,4 @@
+import uuid
 import re
 from typing import Optional, Literal, List
 from fastapi import FastAPI, HTTPException, Depends
@@ -299,6 +300,57 @@ def update_debt(debt_id: str, data: DebtUpdateSchema, user: dict = CurrentUser):
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Deuda no encontrada")
     return {"message": "Deuda actualizada"}
+
+
+class DebtPaymentSchema(BaseModel):
+    amount: float = Field(gt=0)
+    date: Optional[str] = None  # por defecto, hoy
+
+
+def debt_paid_total(doc: dict) -> float:
+    """Lo pagado de una deuda: cuotas marcadas + pagos registrados."""
+    n = doc.get("installments") or 0
+    from_installments = doc["amount"] / n * (doc.get("installments_paid") or 0) if n > 1 else 0
+    return from_installments + sum(p["amount"] for p in doc.get("payments") or [])
+
+
+@app.post("/api/debts/{debt_id}/payments")
+def add_debt_payment(debt_id: str, data: DebtPaymentSchema, user: dict = CurrentUser):
+    debts = get_db()["debts"]
+    doc = debts.find_one({"id": debt_id, "user_id": user["id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Deuda no encontrada")
+    pay_date = data.date or datetime.now().strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(pay_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha inválida (formato AAAA-MM-DD).")
+    payment = {"id": uuid.uuid4().hex, "date": pay_date, "amount": round(data.amount, 2)}
+    doc["payments"] = list(doc.get("payments") or []) + [payment]
+    updates = {"payments": doc["payments"]}
+    # Si con este pago se cubre el total, la deuda queda saldada
+    if debt_paid_total(doc) >= doc["amount"] - 0.01:
+        updates["status"] = "paid"
+    debts.update_one({"id": debt_id, "user_id": user["id"]}, {"$set": updates})
+    return {"payment": payment, "status": updates.get("status", doc.get("status", "pending"))}
+
+
+@app.delete("/api/debts/{debt_id}/payments/{payment_id}")
+def delete_debt_payment(debt_id: str, payment_id: str, user: dict = CurrentUser):
+    debts = get_db()["debts"]
+    doc = debts.find_one({"id": debt_id, "user_id": user["id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Deuda no encontrada")
+    payments = [p for p in doc.get("payments") or [] if p["id"] != payment_id]
+    if len(payments) == len(doc.get("payments") or []):
+        raise HTTPException(status_code=404, detail="Pago no encontrado")
+    doc["payments"] = payments
+    updates = {"payments": payments}
+    # Si al borrar el pago ya no cubre el total, vuelve a pendiente
+    if doc.get("status") == "paid" and debt_paid_total(doc) < doc["amount"] - 0.01:
+        updates["status"] = "pending"
+    debts.update_one({"id": debt_id, "user_id": user["id"]}, {"$set": updates})
+    return {"message": "Pago eliminado", "status": updates.get("status", doc.get("status"))}
 
 
 @app.delete("/api/debts/{debt_id}")

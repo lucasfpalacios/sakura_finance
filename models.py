@@ -182,7 +182,7 @@ class Debt:
     # due_date: fecha en que se tomó la deuda (nombre histórico). deadline: vencimiento opcional (None = sin plazo).
     # installments: en cuántas cuotas se paga (None = pago único); installments_paid: cuántas ya se pagaron.
     # notes: comentario libre para aclaraciones.
-    def __init__(self, creditor: str, amount: float, currency: str, description: str = "", due_date: Optional[str] = None, status: str = "pending", id: Optional[str] = None, deadline: Optional[str] = None, installments: Optional[int] = None, installments_paid: int = 0, notes: str = "") -> None:
+    def __init__(self, creditor: str, amount: float, currency: str, description: str = "", due_date: Optional[str] = None, status: str = "pending", id: Optional[str] = None, deadline: Optional[str] = None, installments: Optional[int] = None, installments_paid: int = 0, notes: str = "", payments: Optional[list] = None) -> None:
         self.id = id if id else uuid.uuid4().hex
         self.creditor = creditor
         self.amount = amount
@@ -194,6 +194,8 @@ class Debt:
         self.installments = installments
         self.installments_paid = installments_paid
         self.notes = notes
+        # Pagos registrados a mano: [{"id", "date": "YYYY-MM-DD", "amount"}]; se descuentan de lo que falta
+        self.payments: list[dict] = list(payments or [])
 
     def to_dict(self) -> dict:
         return {
@@ -208,6 +210,7 @@ class Debt:
             "installments": self.installments,
             "installments_paid": self.installments_paid,
             "notes": self.notes,
+            "payments": self.payments,
         }
 
     @classmethod
@@ -216,7 +219,7 @@ class Debt:
             data["creditor"], data["amount"], data.get("currency", "ARS"),
             data.get("description", ""), data.get("due_date"), data.get("status", "pending"), data.get("id"),
             data.get("deadline"), data.get("installments"), data.get("installments_paid", 0),
-            data.get("notes", "")
+            data.get("notes", ""), data.get("payments")
         )
 
 

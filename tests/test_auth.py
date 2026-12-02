@@ -159,6 +159,23 @@ check(c.put(f"/api/planning/fixed/{fx['id']}/payments/2026-13", json={"amount": 
 check(c.put(f"/api/planning/fixed/{fx['id']}/payments/2026-12", json={"amount": -1}, headers=H(t)).status_code == 422, "monto negativo -> 422")
 check(c.put("/api/planning/fixed/noexiste/payments/2026-12", json={"amount": 1}, headers=H(t)).status_code == 404, "ítem inexistente -> 404")
 
+# Pagos registrados en deudas
+dp = c.post("/api/debts", json={"creditor": "Banco", "amount": 100000}, headers=H(t)).json()
+r1 = c.post(f"/api/debts/{dp['id']}/payments", json={"amount": 30000, "date": "2026-12-01"}, headers=H(t)).json()
+check(r1["status"] == "pending" and r1["payment"]["amount"] == 30000, "pago parcial queda pendiente")
+check(c.post(f"/api/debts/{dp['id']}/payments", json={"amount": 0}, headers=H(t)).status_code == 422, "pago 0 -> 422")
+check(c.post(f"/api/debts/{dp['id']}/payments", json={"amount": 10, "date": "01/12/2026"}, headers=H(t)).status_code == 400, "fecha mal formada -> 400")
+r2 = c.post(f"/api/debts/{dp['id']}/payments", json={"amount": 70000}, headers=H(t)).json()
+check(r2["status"] == "paid", "pagos que cubren el total -> saldada")
+got = [x for x in c.get("/api/debts", headers=H(t)).json() if x["id"] == dp["id"]][0]
+check(len(got["payments"]) == 2 and got["status"] == "paid", "historial de pagos guardado")
+c.delete(f"/api/debts/{dp['id']}/payments/{r2['payment']['id']}", headers=H(t))
+got = [x for x in c.get("/api/debts", headers=H(t)).json() if x["id"] == dp["id"]][0]
+check(len(got["payments"]) == 1 and got["status"] == "pending", "borrar pago vuelve a pendiente")
+check(c.delete(f"/api/debts/{dp['id']}/payments/noexiste", headers=H(t)).status_code == 404, "pago inexistente -> 404")
+dc = c.post("/api/debts", json={"creditor": "Aguas", "amount": 120000, "installments": 12, "installments_paid": 11}, headers=H(t)).json()
+check(c.post(f"/api/debts/{dc['id']}/payments", json={"amount": 10000}, headers=H(t)).json()["status"] == "paid", "cuotas pagadas + pago extra cubren el total -> saldada")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

@@ -64,6 +64,7 @@ class TransactionUpdateSchema(BaseModel):
     amount: Optional[float] = None
     description: Optional[str] = None
     date: Optional[str] = None
+    category_name: Optional[str] = None  # para mover el movimiento a otra categoría
 
 
 class InvestmentSchema(BaseModel):
@@ -219,9 +220,17 @@ def add_transaction(data: TransactionSchema, user: dict = CurrentUser):
 @app.put("/api/transaction/{tx_id}")
 def update_transaction(tx_id: str, data: TransactionUpdateSchema, user: dict = CurrentUser):
     wallet = load_wallet(user["id"])
-    new_data = {k: v for k, v in data.dict().items() if v is not None}
+    new_data = {k: v for k, v in data.dict().items() if v is not None and k != "category_name"}
     if not wallet.edit_transaction(tx_id, new_data):
         raise HTTPException(status_code=404, detail="Transacción no encontrada")
+    if data.category_name:
+        target = next((c for c in wallet.subcategories if c.name.lower() == data.category_name.lower()), None)
+        if not target:
+            raise HTTPException(status_code=404, detail=f"No existe la categoría '{data.category_name}'.")
+        # Si ya está en esa categoría no se mueve (mantiene su lugar)
+        if not any(t.id == tx_id for t in target.transactions):
+            tx = wallet.pop_transaction(tx_id)
+            target.add_transaction(tx)
     save_wallet(user["id"], wallet)
     return {"message": "Transacción actualizada"}
 

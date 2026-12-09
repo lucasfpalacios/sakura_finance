@@ -99,6 +99,8 @@ export default function Home() {
   const [editAmount, setEditAmount] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [editDate, setEditDate] = useState("");
+  const [editCategory, setEditCategory] = useState("");
+  const [editCatType, setEditCatType] = useState<"expense" | "income">("expense");
   
   // Success and Delete Modal State
   const [successMessage, setSuccessMessage] = useState("");
@@ -296,11 +298,13 @@ export default function Home() {
     }
   };
 
-  const openEditModal = (t: any) => {
+  const openEditModal = (t: any, cat: any) => {
     setEditingTransaction(t);
     setEditAmount(t.amount.toString());
     setEditDesc(t.description);
     setEditDate(t.date);
+    setEditCategory(cat.name);
+    setEditCatType(cat.type === "income" ? "income" : "expense");
   };
 
   const handleEditSubmit = async (e: React.FormEvent) => {
@@ -314,7 +318,8 @@ export default function Home() {
         body: JSON.stringify({
           amount: parseFloat(editAmount),
           description: editDesc,
-          date: editDate
+          date: editDate,
+          category_name: editCategory,
         }),
       });
 
@@ -976,7 +981,7 @@ export default function Home() {
                                 {formatCurrency(t.amount)}
                               </span>
                               <div className="absolute right-0 flex gap-2 opacity-0 group-hover/item:opacity-100 transition-opacity translate-x-4 group-hover/item:translate-x-0 z-10 pointer-events-none group-hover/item:pointer-events-auto">
-                                <button type="button" onClick={() => openEditModal(t)} className="p-2 text-slate-400 hover:text-blue-500 bg-white dark:bg-[#222] rounded-lg shadow-md border border-slate-200 dark:border-[#333] transition-colors cursor-pointer"><FiEdit2 /></button>
+                                <button type="button" onClick={() => openEditModal(t, cat)} className="p-2 text-slate-400 hover:text-blue-500 bg-white dark:bg-[#222] rounded-lg shadow-md border border-slate-200 dark:border-[#333] transition-colors cursor-pointer"><FiEdit2 /></button>
                                 <button type="button" onClick={() => setTransactionToDelete(t.id)} className="p-2 text-slate-400 hover:text-red-500 bg-white dark:bg-[#222] rounded-lg shadow-md border border-slate-200 dark:border-[#333] transition-colors cursor-pointer"><FiTrash2 /></button>
                               </div>
                             </div>
@@ -1144,6 +1149,15 @@ export default function Home() {
               <div>
                 <label className="text-xs text-slate-500 dark:text-gray-400 uppercase tracking-wider mb-1 block">Fecha</label>
                 <input type="date" required value={editDate} onChange={(e) => setEditDate(e.target.value)} className="w-full bg-slate-50 dark:bg-[#1a1a1a] border border-slate-200 dark:border-[#333] rounded-xl p-3 text-slate-900 dark:text-white" />
+              </div>
+              <div>
+                <label className="text-xs text-slate-500 dark:text-gray-400 uppercase tracking-wider mb-1 block">Categoría</label>
+                {/* Solo categorías del mismo tipo: un gasto no pasa a ser ingreso */}
+                <select value={editCategory} onChange={(e) => setEditCategory(e.target.value)} className="w-full bg-slate-50 dark:bg-[#1a1a1a] border border-slate-200 dark:border-[#333] rounded-xl p-3 text-slate-900 dark:text-white cursor-pointer">
+                  {(wallet?.subcategories || []).filter((c: any) => c.type === editCatType).map((c: any) => (
+                    <option key={c.name} value={c.name}>{c.name}</option>
+                  ))}
+                </select>
               </div>
               <button type="submit" className="mt-4 w-full bg-pink-500 dark:bg-[#FFB7C5] text-white dark:text-black font-bold py-4 rounded-2xl hover:bg-pink-600 dark:hover:bg-[#ffa0b4] transition-all">Guardar Cambios</button>
             </form>

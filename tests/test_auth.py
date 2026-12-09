@@ -186,6 +186,21 @@ check(gx["due_day"] is None and gx["category"] == "Hogar" and gx["amount"] == 25
 old = [i for i in c.get("/api/planning", headers=H(t)).json()["fixed"] if i["name"] == "Luz (Edesur)"]
 check(not old or (old[0]["due_day"] is None and old[0]["category"] == ""), "gastos viejos leen vencimiento y categoría vacíos")
 
+# Mover un movimiento de categoría al editarlo
+c.post("/api/category", json={"name": "Supermercado"}, headers=H(t))
+c.post("/api/category", json={"name": "Comida2"}, headers=H(t))
+c.post("/api/transaction", json={"amount": 5000, "description": "Coto", "category_name": "Comida2", "date": "2026-12-05"}, headers=H(t))
+rep = c.get("/api/report", headers=H(t)).json()
+txid = [x for x in rep["subcategories"] if x["name"] == "Comida2"][0]["transactions"][0]["id"]
+mv = c.put(f"/api/transaction/{txid}", json={"category_name": "supermercado", "amount": 5500}, headers=H(t))
+rep = c.get("/api/report", headers=H(t)).json()
+cats = {x["name"]: x["transactions"] for x in rep["subcategories"]}
+check(mv.status_code == 200 and cats["Comida2"] == [] and cats["Supermercado"][0]["id"] == txid and cats["Supermercado"][0]["amount"] == 5500,
+      "editar: mueve a otra categoría (sin importar mayúsculas) y aplica el monto, mismo id")
+check(c.put(f"/api/transaction/{txid}", json={"category_name": "NoExiste"}, headers=H(t)).status_code == 404, "categoría inexistente -> 404")
+check([x for x in c.get("/api/report", headers=H(t)).json()["subcategories"] if x["name"] == "Supermercado"][0]["transactions"][0]["id"] == txid,
+      "tras el error el movimiento sigue en su categoría")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

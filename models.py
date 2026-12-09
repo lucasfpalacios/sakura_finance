@@ -44,6 +44,17 @@ class Category:
         return True
     return False
 
+  def pop_transaction(self, t_id: str) -> Optional['Transaction']:
+    """Saca la transacción (donde esté) y la devuelve; sirve para moverla de categoría."""
+    for i, t in enumerate(self.transactions):
+      if t.id == t_id:
+        return self.transactions.pop(i)
+    for subcat in self.subcategories:
+      found = subcat.pop_transaction(t_id)
+      if found:
+        return found
+    return None
+
   def delete_transaction(self, t_id: str) -> bool:
     for i, t in enumerate(self.transactions):
       if t.id == t_id:

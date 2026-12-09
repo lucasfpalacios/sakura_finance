@@ -121,6 +121,8 @@ class PlanItemSchema(BaseModel):
     date: Optional[str] = None
     saved: float = 0.0
     installments: Optional[int] = Field(default=None, ge=1, le=120)
+    due_day: Optional[int] = Field(default=None, ge=1, le=31)
+    category: str = Field(default="", max_length=30)
 
 
 class PaymentSchema(BaseModel):
@@ -141,6 +143,8 @@ class PlanItemUpdateSchema(BaseModel):
     date: Optional[str] = None
     saved: Optional[float] = None
     installments: Optional[int] = Field(default=None, ge=1, le=120)
+    due_day: Optional[int] = Field(default=None, ge=1, le=31)  # null explícito = sin día de vencimiento
+    category: Optional[str] = Field(default=None, max_length=30)
 
 
 def load_wallet(uid: str) -> Category:
@@ -400,7 +404,8 @@ def update_debt_months(debt_id: str, data: DebtMonthsSchema, user: dict = Curren
 @app.post("/api/planning/{kind}")
 def add_plan_item(kind: PlanKind, data: PlanItemSchema, user: dict = CurrentUser):
     plan = load_plan(user["id"])
-    item = PlanItem(data.name, data.amount, data.currency, data.date, data.saved, installments=data.installments)
+    item = PlanItem(data.name, data.amount, data.currency, data.date, data.saved, installments=data.installments,
+                    due_day=data.due_day, category=data.category.strip())
     plan.add_item(kind, item)
     save_plan(user["id"], plan)
     return item.to_dict()

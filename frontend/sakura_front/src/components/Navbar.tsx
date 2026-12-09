@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FiPieChart, FiTrendingUp, FiAlertTriangle, FiMenu, FiX, FiBell, FiCreditCard, FiTarget, FiFileText } from "react-icons/fi";
+import { FiPieChart, FiTrendingUp, FiAlertTriangle, FiMenu, FiX, FiBell, FiCreditCard, FiTarget, FiFileText, FiRepeat } from "react-icons/fi";
 import { useCurrency } from "../../app/context/CurrencyContext";
 import { useNotifications } from "../../app/context/NotificationContext";
 import ThemeSwitch from "./ThemeSwitch";
@@ -40,6 +40,7 @@ export default function Navbar() {
   const BellIcon = FiBell as any;
   const CreditCardIcon = FiCreditCard as any;
   const DebtIcon = FiFileText as any;
+  const FixedIcon = FiRepeat as any;
   const TargetIcon = FiTarget as any;
 
   // Sin sesión (pantalla de login) no se muestra la navegación
@@ -79,6 +80,7 @@ export default function Navbar() {
             { href: "/", label: "Dashboard", Icon: PieIcon },
             { href: "/inversiones", label: "Inversiones", Icon: TrendingIcon },
             { href: "/alertas", label: "Gastos Hormiga", Icon: AlertIcon },
+            { href: "/gastos-fijos", label: "Gastos fijos", Icon: FixedIcon },
             { href: "/tarjetas", label: "Tarjetas", Icon: CreditCardIcon },
             { href: "/deudas", label: "Deudas", Icon: DebtIcon },
             { href: "/planificacion", label: "Planificación", Icon: TargetIcon },
@@ -86,7 +88,7 @@ export default function Navbar() {
             const active = pathname === href;
             return (
               <Link key={href} href={href} title={label}
-                className={`flex items-center gap-2 px-3 py-2 rounded-xl text-sm whitespace-nowrap transition-all duration-300 ${active ? "bg-pink-100 dark:bg-[#FFB7C5]/10 text-pink-600 dark:text-[#FFB7C5] font-semibold" : "text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-[#1a1a1a]"}`}>
+                className={`flex items-center gap-2 px-2.5 py-2 rounded-xl text-sm whitespace-nowrap transition-all duration-300 ${active ? "bg-pink-100 dark:bg-[#FFB7C5]/10 text-pink-600 dark:text-[#FFB7C5] font-semibold" : "text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-[#1a1a1a]"}`}>
                 <Icon className="text-lg shrink-0" />
                 <span className="hidden xl:inline">{label}</span>
               </Link>
@@ -300,6 +302,12 @@ export default function Navbar() {
               <div className={`flex items-center gap-3 px-4 py-3 rounded-2xl transition-all duration-300 ${pathname === "/alertas" ? "bg-pink-100 dark:bg-[#FFB7C5]/10 text-pink-600 dark:text-[#FFB7C5] font-semibold" : "text-slate-500"}`}>
                 <AlertIcon className="text-xl" />
                 <span>Gastos Hormiga</span>
+              </div>
+            </Link>
+            <Link href="/gastos-fijos" onClick={() => setIsOpen(false)}>
+              <div className={`flex items-center gap-3 px-4 py-3 rounded-2xl transition-all duration-300 ${pathname === "/gastos-fijos" ? "bg-pink-100 dark:bg-[#FFB7C5]/10 text-pink-600 dark:text-[#FFB7C5] font-semibold" : "text-slate-500"}`}>
+                <FixedIcon className="text-xl" />
+                <span>Gastos fijos</span>
               </div>
             </Link>
             <Link href="/tarjetas" onClick={() => setIsOpen(false)}>

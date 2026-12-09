@@ -270,7 +270,7 @@ class PlanItem:
     """
     # installments: cantidad de cuotas (solo gastos proyectados; None = pago único)
     # payments: lo que realmente se pagó cada mes (solo gastos fijos): {"YYYY-MM": monto}
-    def __init__(self, name: str, amount: float, currency: str = "ARS", date: Optional[str] = None, saved: float = 0.0, id: Optional[str] = None, installments: Optional[int] = None, payments: Optional[dict] = None) -> None:
+    def __init__(self, name: str, amount: float, currency: str = "ARS", date: Optional[str] = None, saved: float = 0.0, id: Optional[str] = None, installments: Optional[int] = None, payments: Optional[dict] = None, due_day: Optional[int] = None, category: str = "") -> None:
         self.id = id if id else uuid.uuid4().hex
         self.name = name
         self.amount = amount
@@ -279,6 +279,9 @@ class PlanItem:
         self.saved = saved
         self.installments = installments
         self.payments: dict[str, float] = dict(payments or {})
+        # Solo gastos fijos: día del mes en que vence y categoría (Servicios, Vivienda...)
+        self.due_day = due_day
+        self.category = category
 
     def to_dict(self) -> dict:
         return {
@@ -290,6 +293,8 @@ class PlanItem:
             "saved": self.saved,
             "installments": self.installments,
             "payments": self.payments,
+            "due_day": self.due_day,
+            "category": self.category,
         }
 
     @classmethod
@@ -297,7 +302,7 @@ class PlanItem:
         return cls(
             data["name"], data["amount"], data.get("currency", "ARS"),
             data.get("date"), data.get("saved", 0.0), data.get("id"), data.get("installments"),
-            data.get("payments")
+            data.get("payments"), data.get("due_day"), data.get("category", "")
         )
 
 
@@ -324,7 +329,7 @@ class BudgetPlan:
     def edit_item(self, kind: str, item_id: str, new_data: dict) -> bool:
         for item in self.items[kind]:
             if item.id == item_id:
-                for field in ("name", "amount", "currency", "date", "saved", "installments"):
+                for field in ("name", "amount", "currency", "date", "saved", "installments", "due_day", "category"):
                     if field in new_data:
                         setattr(item, field, new_data[field])
                 return True

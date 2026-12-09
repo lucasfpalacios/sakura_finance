@@ -424,6 +424,11 @@ export default function PlanificacionPage() {
           <div>
             <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">{cfg.emoji} {cfg.title}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{cfg.help}</p>
+            {kind === "fixed" && (
+              <Link href="/gastos-fijos" className="inline-block text-xs font-bold text-pink-500 dark:text-[#FFB7C5] hover:underline mt-1.5">
+                Ver vencimientos e historial en Gastos fijos →
+              </Link>
+            )}
           </div>
           <button onClick={() => openForm(kind)} title={`Agregar ${cfg.singular.toLowerCase()}`}
             className="p-2 rounded-xl bg-pink-50 dark:bg-[#FFB7C5]/10 text-pink-500 dark:text-[#FFB7C5] hover:scale-105 transition-all cursor-pointer shrink-0">

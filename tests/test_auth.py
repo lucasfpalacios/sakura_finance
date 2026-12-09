@@ -176,6 +176,16 @@ check(c.delete(f"/api/debts/{dp['id']}/payments/noexiste", headers=H(t)).status_
 dc = c.post("/api/debts", json={"creditor": "Aguas", "amount": 120000, "installments": 12, "installments_paid": 11}, headers=H(t)).json()
 check(c.post(f"/api/debts/{dc['id']}/payments", json={"amount": 10000}, headers=H(t)).json()["status"] == "paid", "cuotas pagadas + pago extra cubren el total -> saldada")
 
+# Gastos fijos: día de vencimiento y categoría
+gf = c.post("/api/planning/fixed", json={"name": "Internet", "amount": 25000, "due_day": 10, "category": "Servicios"}, headers=H(t)).json()
+check(gf["due_day"] == 10 and gf["category"] == "Servicios", "gasto fijo con vencimiento y categoría")
+check(c.post("/api/planning/fixed", json={"name": "X", "amount": 1, "due_day": 32}, headers=H(t)).status_code == 422, "día de vencimiento 32 -> 422")
+c.put(f"/api/planning/fixed/{gf['id']}", json={"due_day": None, "category": "Hogar"}, headers=H(t))
+gx = [i for i in c.get("/api/planning", headers=H(t)).json()["fixed"] if i["id"] == gf["id"]][0]
+check(gx["due_day"] is None and gx["category"] == "Hogar" and gx["amount"] == 25000, "editar: quitar vencimiento y cambiar categoría")
+old = [i for i in c.get("/api/planning", headers=H(t)).json()["fixed"] if i["name"] == "Luz (Edesur)"]
+check(not old or (old[0]["due_day"] is None and old[0]["category"] == ""), "gastos viejos leen vencimiento y categoría vacíos")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

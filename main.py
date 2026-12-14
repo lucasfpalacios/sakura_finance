@@ -261,6 +261,56 @@ def add_investment(data: InvestmentSchema, user: dict = CurrentUser):
     return {"message": "Inversión guardada"}
 
 
+@app.put("/api/investments/{inv_id}")
+def update_investment(inv_id: str, data: InvestmentSchema, user: dict = CurrentUser):
+    portfolio = load_portfolio(user["id"])
+    inv = portfolio.find_investment(inv_id)
+    if not inv:
+        raise HTTPException(status_code=404, detail="Inversión no encontrada")
+    if data.quantity < inv.sold - 1e-8:
+        raise HTTPException(status_code=400, detail=f"Ya vendiste {inv.sold:g} de esta compra: la cantidad no puede ser menor.")
+    portfolio.edit_investment(inv_id, {k: v for k, v in data.model_dump().items() if v is not None})
+    save_portfolio(user["id"], portfolio)
+    return inv.to_dict()
+
+
+class SaleSchema(BaseModel):
+    quantity: float = Field(gt=0)
+    price: float = Field(gt=0)  # por unidad, en la misma moneda que la compra
+    date: Optional[str] = None  # por defecto, hoy
+
+
+@app.post("/api/investments/{inv_id}/sales")
+def add_sale(inv_id: str, data: SaleSchema, user: dict = CurrentUser):
+    """Registra la venta de parte (o todo) de una compra puntual."""
+    portfolio = load_portfolio(user["id"])
+    inv = portfolio.find_investment(inv_id)
+    if not inv:
+        raise HTTPException(status_code=404, detail="Inversión no encontrada")
+    if data.quantity > inv.remaining + 1e-8:
+        raise HTTPException(status_code=400, detail=f"De esta compra te quedan {inv.remaining:g}: no puedes vender más.")
+    sale_date = data.date or datetime.now().strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(sale_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha inválida (formato AAAA-MM-DD).")
+    sale = {"id": uuid.uuid4().hex, "date": sale_date, "quantity": data.quantity, "price": data.price}
+    inv.sales.append(sale)
+    save_portfolio(user["id"], portfolio)
+    return sale
+
+
+@app.delete("/api/investments/{inv_id}/sales/{sale_id}")
+def delete_sale(inv_id: str, sale_id: str, user: dict = CurrentUser):
+    portfolio = load_portfolio(user["id"])
+    inv = portfolio.find_investment(inv_id)
+    if not inv or not any(s["id"] == sale_id for s in inv.sales):
+        raise HTTPException(status_code=404, detail="Venta no encontrada")
+    inv.sales = [s for s in inv.sales if s["id"] != sale_id]
+    save_portfolio(user["id"], portfolio)
+    return {"message": "Venta eliminada"}
+
+
 @app.delete("/api/investments/{inv_id}")
 def delete_investment(inv_id: str, user: dict = CurrentUser):
     portfolio = load_portfolio(user["id"])

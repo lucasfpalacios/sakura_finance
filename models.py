@@ -162,7 +162,12 @@ class Category:
     return category
 
 class Investment:
-    def __init__(self, ticker: str, name: str, inv_type: str, quantity: float, purchase_price: float, date: str, id: Optional[str] = None) -> None:
+    """Una compra de un activo.
+    - quantity: lo que se compró (no baja al vender; lo que queda es `remaining`).
+    - purchase_price: precio por unidad, en ARS para dólar/euro y en USD para el resto.
+    - sales: ventas de ESTA compra: [{"id", "date", "quantity", "price"}], price en la misma moneda que la compra.
+    """
+    def __init__(self, ticker: str, name: str, inv_type: str, quantity: float, purchase_price: float, date: str, id: Optional[str] = None, sales: Optional[list] = None) -> None:
         self.id = id if id else uuid.uuid4().hex
         self.ticker = ticker
         self.name = name
@@ -170,6 +175,15 @@ class Investment:
         self.quantity = quantity
         self.purchase_price = purchase_price
         self.date = date
+        self.sales: list[dict] = list(sales or [])
+
+    @property
+    def sold(self) -> float:
+        return sum(s["quantity"] for s in self.sales)
+
+    @property
+    def remaining(self) -> float:
+        return round(self.quantity - self.sold, 8)
 
     def to_dict(self) -> dict:
         return {
@@ -179,14 +193,15 @@ class Investment:
             "type": self.type,
             "quantity": self.quantity,
             "purchase_price": self.purchase_price,
-            "date": self.date
+            "date": self.date,
+            "sales": self.sales
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> 'Investment':
         return cls(
             data["ticker"], data["name"], data["type"], 
-            data["quantity"], data["purchase_price"], data["date"], data.get("id")
+            data["quantity"], data["purchase_price"], data["date"], data.get("id"), data.get("sales")
         )
 
 class Debt:
@@ -241,6 +256,9 @@ class Portfolio:
     def add_investment(self, inv: 'Investment'):
         self.investments.append(inv)
         
+    def find_investment(self, inv_id: str) -> Optional['Investment']:
+        return next((inv for inv in self.investments if inv.id == inv_id), None)
+
     def edit_investment(self, inv_id: str, new_data: dict) -> bool:
         for inv in self.investments:
             if inv.id == inv_id:

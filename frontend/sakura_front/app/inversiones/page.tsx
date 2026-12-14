@@ -6,6 +6,11 @@ import { useCurrency } from "../context/CurrencyContext";
 import { FiTrash2, FiRefreshCw, FiPlus, FiX, FiTag, FiType, FiHash, FiDollarSign, FiEdit2 } from "react-icons/fi";
 import { apiFetch } from "../../src/lib/api";
 import { PageSkeleton } from "../../src/components/Skeleton";
+import {
+  Investment, Sale, formatDate, formatPrice, formatQuantity, priceCurrency, remainingQuantity, saleGain, toARS,
+} from "../../src/lib/investments";
+
+const todayISO = () => new Date().toLocaleDateString("en-CA"); // AAAA-MM-DD en hora local
 
 const COLORS = [
   "#F472B6", "#38BDF8", "#FBBF24", "#34D399", "#A78BFA", "#FB7185", "#2DD4BF"
@@ -21,7 +26,7 @@ const ASSET_TYPES = [
 
 export default function Inversiones() {
   const { formatCurrency, currency, rates } = useCurrency();
-  const [investments, setInvestments] = useState<any[]>([]);
+  const [investments, setInvestments] = useState<Investment[]>([]);
   const [loading, setLoading] = useState(true);
   const [livePrices, setLivePrices] = useState<Record<string, number>>({});
 
@@ -33,7 +38,16 @@ export default function Inversiones() {
   const [purchasePrice, setPurchasePrice] = useState("");
   const [isTypeDropdownOpen, setIsTypeDropdownOpen] = useState(false);
   const typeDropdownRef = React.useRef<HTMLDivElement>(null);
+  const [purchaseDate, setPurchaseDate] = useState(todayISO());
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Venta: siempre de una compra puntual
+  const [saleOpen, setSaleOpen] = useState(false);
+  const [saleInvId, setSaleInvId] = useState("");
+  const [saleQty, setSaleQty] = useState("");
+  const [salePrice, setSalePrice] = useState("");
+  const [saleDate, setSaleDate] = useState(todayISO());
+  const [saleError, setSaleError] = useState("");
   
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingInvestment, setEditingInvestment] = useState<any>(null);
@@ -114,6 +128,7 @@ export default function Inversiones() {
     setType("crypto");
     setQuantity("");
     setPurchasePrice("");
+    setPurchaseDate(todayISO());
     setIsFormOpen(true);
   };
 
@@ -124,6 +139,7 @@ export default function Inversiones() {
     setType(inv.type);
     setQuantity(inv.quantity.toString());
     setPurchasePrice(inv.purchase_price.toString());
+    setPurchaseDate(inv.date || todayISO());
     setIsFormOpen(true);
   };
 
@@ -136,7 +152,8 @@ export default function Inversiones() {
       name,
       type,
       quantity: parseFloat(quantity),
-      purchase_price: parseFloat(purchasePrice)
+      purchase_price: parseFloat(purchasePrice),
+      date: purchaseDate
     };
 
     const method = editingInvestment ? "PUT" : "POST";
@@ -145,12 +162,18 @@ export default function Inversiones() {
       : `${process.env.NEXT_PUBLIC_API_URL}/api/investments`;
 
     try {
-      await apiFetch(url, {
+      const res = await apiFetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(typeof err.detail === "string" ? err.detail : "No se pudo guardar la inversión.");
+        setIsSubmitting(false);
+        return;
+      }
+
       setTicker("");
       setName("");
       setQuantity("");
@@ -162,6 +185,49 @@ export default function Inversiones() {
       console.error("Error saving investment:", error);
       setIsSubmitting(false);
     }
+  };
+
+  // ---- Ventas ----
+  const openSale = (inv?: Investment) => {
+    const target = inv ?? investments.find(i => remainingQuantity(i) > 0);
+    if (!target) return;
+    setSaleInvId(target.id);
+    setSaleQty("");
+    setSalePrice("");
+    setSaleDate(todayISO());
+    setSaleError("");
+    setSaleOpen(true);
+  };
+
+  const submitSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaleError("");
+    setIsSubmitting(true);
+    try {
+      const res = await apiFetch(`${process.env.NEXT_PUBLIC_API_URL}/api/investments/${saleInvId}/sales`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quantity: parseFloat(saleQty), price: parseFloat(salePrice), date: saleDate }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setSaleError(typeof err.detail === "string" ? err.detail : "No se pudo guardar la venta. Revisa los datos.");
+        return;
+      }
+      setSaleOpen(false);
+      fetchInvestments();
+    } catch {
+      setSaleError("No se pudo guardar la venta. Revisa la conexión.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const deleteSale = async (inv: Investment, sale: Sale) => {
+    if (!confirm(`¿Borrar la venta de ${formatQuantity(sale.quantity)} ${inv.ticker}? Vuelven a contar como disponibles.`)) return;
+    const res = await apiFetch(`${process.env.NEXT_PUBLIC_API_URL}/api/investments/${inv.id}/sales/${sale.id}`, { method: "DELETE" });
+    if (res.ok) fetchInvestments();
+    else alert("No se pudo borrar la venta.");
   };
 
   const deleteInvestment = async (id: string) => {
@@ -179,24 +245,35 @@ export default function Inversiones() {
   };
 
   // Calculations
-  // All prices from Binance/Mock are in USD. We need to convert to the selected currency.
-  // Wait, the user might input purchase_price in their local currency. Let's assume the dashboard operates in the selected global currency.
-  // We'll format it directly using formatCurrency.
-  
-  const totalInvested = investments.reduce((sum, inv) => sum + (inv.quantity * inv.purchase_price), 0);
-  const totalCurrentValue = investments.reduce((sum, inv) => {
-    const currentPrice = livePrices[inv.ticker] || inv.purchase_price;
-    return sum + (inv.quantity * currentPrice);
-  }, 0);
-  
+  // Todo en pesos (formatCurrency convierte a la moneda elegida), sobre lo que queda sin vender.
+  const usd = rates?.USD || 1;
+  const priceARS = (inv: Investment) => {
+    if (inv.type === "dolar") return usd;
+    if (inv.type === "euro") return rates?.EUR || 1;
+    return (livePrices[inv.ticker] || inv.purchase_price) * usd;
+  };
+  const costARS = (inv: Investment) => toARS(inv.purchase_price, inv.type, rates);
+
+  const totalInvested = investments.reduce((sum, inv) => sum + remainingQuantity(inv) * costARS(inv), 0);
+  const totalCurrentValue = investments.reduce((sum, inv) => sum + remainingQuantity(inv) * priceARS(inv), 0);
   const totalProfitLoss = totalCurrentValue - totalInvested;
   const totalProfitLossPercent = totalInvested > 0 ? (totalProfitLoss / totalInvested) * 100 : 0;
 
-  // Chart Data
-  const chartData = investments.map(inv => ({
-    name: inv.ticker,
-    value: (livePrices[inv.ticker] || inv.purchase_price) * inv.quantity
-  })).filter(data => data.value > 0);
+  const sales = investments
+    .flatMap(inv => (inv.sales || []).map(sale => ({ inv, sale })))
+    .sort((a, b) => b.sale.date.localeCompare(a.sale.date));
+  const totalRealized = sales.reduce((sum, { inv, sale }) => sum + toARS(saleGain(inv, sale), inv.type, rates), 0);
+
+  const available = investments.filter(inv => remainingQuantity(inv) > 0);
+  const saleInv = investments.find(inv => inv.id === saleInvId);
+  // Primero lo que todavía tenés; al final, lo vendido por completo
+  const sortedInvestments = [...investments].sort((a, b) => Number(remainingQuantity(b) > 0) - Number(remainingQuantity(a) > 0));
+
+  // Varias compras del mismo activo se suman en una sola porción
+  const chartData = Object.entries(available.reduce<Record<string, number>>((acc, inv) => {
+    acc[inv.ticker] = (acc[inv.ticker] || 0) + priceARS(inv) * remainingQuantity(inv);
+    return acc;
+  }, {})).map(([name, value]) => ({ name, value })).filter(d => d.value > 0);
 
   const getCategoryColor = (name: string) => {
     const lower = name.toLowerCase();
@@ -235,7 +312,7 @@ export default function Inversiones() {
     investments.forEach((inv) => {
       if (!inv.date) return;
       const monthKey = inv.date.substring(0, 7); // YYYY-MM
-      const value = inv.quantity * inv.purchase_price;
+      const value = inv.quantity * costARS(inv);
       
       if (!monthsMap[monthKey]) {
         monthsMap[monthKey] = { crypto: 0, stock: 0, cedear: 0, dolar: 0, euro: 0 };
@@ -297,7 +374,7 @@ export default function Inversiones() {
                     <span>{name}:</span>
                   </div>
                   <span className={`font-bold ${colorClass}`}>
-                    {formatCurrency(item.value * (rates?.USD || 1))}
+                    {formatCurrency(item.value)}
                   </span>
                 </div>
               );
@@ -319,7 +396,7 @@ export default function Inversiones() {
             <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: color }} />
             <span className="text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest text-[10px]">{data.name}:</span>
             <span className="font-extrabold" style={{ color: color }}>
-              {formatCurrency(data.value * (rates?.USD || 1))}
+              {formatCurrency(data.value)}
             </span>
           </div>
         </div>
@@ -355,24 +432,40 @@ export default function Inversiones() {
               <FiPlus className="text-xl" />
               <span>Nuevo Activo</span>
             </button>
+            {available.length > 0 && (
+              <button
+                onClick={() => openSale()}
+                className="flex items-center gap-2 px-5 py-3 rounded-2xl text-sm font-extrabold border border-emerald-300 dark:border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors cursor-pointer"
+              >
+                <FiDollarSign /> Registrar venta
+              </button>
+            )}
           </div>
         </header>
 
         {/* Top Summary Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 mb-8">
           <div className="bg-white dark:bg-[#111] p-6 rounded-3xl border border-slate-200 dark:border-[#222] shadow-[0_4px_20px_rgb(0,0,0,0.03)] dark:shadow-none">
             <p className="text-slate-500 dark:text-slate-400 font-medium mb-1">Balance Actual</p>
-            <h3 className="text-3xl font-bold text-slate-900 dark:text-white">{formatCurrency(totalCurrentValue * (rates?.USD || 1))}</h3>
+            <h3 className="text-3xl font-bold text-slate-900 dark:text-white">{formatCurrency(totalCurrentValue)}</h3>
           </div>
           <div className="bg-white dark:bg-[#111] p-6 rounded-3xl border border-slate-200 dark:border-[#222] shadow-[0_4px_20px_rgb(0,0,0,0.03)] dark:shadow-none">
             <p className="text-slate-500 dark:text-slate-400 font-medium mb-1">Total Invertido</p>
-            <h3 className="text-2xl font-bold text-slate-700 dark:text-slate-300">{formatCurrency(totalInvested * (rates?.USD || 1))}</h3>
+            <h3 className="text-2xl font-bold text-slate-700 dark:text-slate-300">{formatCurrency(totalInvested)}</h3>
           </div>
           <div className="bg-white dark:bg-[#111] p-6 rounded-3xl border border-slate-200 dark:border-[#222] shadow-[0_4px_20px_rgb(0,0,0,0.03)] dark:shadow-none">
             <p className="text-slate-500 dark:text-slate-400 font-medium mb-1">Rendimiento Total</p>
             <h3 className={`text-2xl font-bold ${totalProfitLoss >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-              {totalProfitLoss >= 0 ? '+' : ''}{formatCurrency(totalProfitLoss * (rates?.USD || 1))} ({totalProfitLossPercent.toFixed(2)}%)
+              {totalProfitLoss >= 0 ? '+' : ''}{formatCurrency(totalProfitLoss)} ({totalProfitLossPercent.toFixed(2)}%)
             </h3>
+            <p className="text-xs text-slate-400 mt-1">De lo que todavía tienes</p>
+          </div>
+          <div className="bg-white dark:bg-[#111] p-6 rounded-3xl border border-slate-200 dark:border-[#222] shadow-[0_4px_20px_rgb(0,0,0,0.03)] dark:shadow-none">
+            <p className="text-slate-500 dark:text-slate-400 font-medium mb-1">Ganancia por ventas</p>
+            <h3 className={`text-2xl font-bold ${totalRealized > 0 ? "text-green-500" : totalRealized < 0 ? "text-red-500" : "text-slate-700 dark:text-slate-300"}`}>
+              {totalRealized > 0 ? "+" : ""}{formatCurrency(totalRealized)}
+            </h3>
+            <p className="text-xs text-slate-400 mt-1">{sales.length === 1 ? "1 venta" : `${sales.length} ventas`}</p>
           </div>
         </div>
 
@@ -463,7 +556,7 @@ export default function Inversiones() {
                   </ResponsiveContainer>
                   <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                     <span className="text-base font-bold text-slate-900 dark:text-white px-4 text-center truncate max-w-full">
-                      {formatCurrency(totalCurrentValue * (rates?.USD || 1))}
+                      {formatCurrency(totalCurrentValue)}
                     </span>
                     <span className="text-[10px] text-slate-500 font-medium mt-0.5">Total Portafolio</span>
                   </div>
@@ -515,11 +608,13 @@ export default function Inversiones() {
                       </tr>
                     </thead>
                     <tbody>
-                      {investments.map((inv) => {
-                        const currentPrice = livePrices[inv.ticker] || inv.purchase_price;
-                        const totalValue = currentPrice * inv.quantity;
-                        const pnl = totalValue - (inv.purchase_price * inv.quantity);
-                        const pnlPercent = ((currentPrice - inv.purchase_price) / inv.purchase_price) * 100;
+                      {sortedInvestments.map((inv) => {
+                        const left = remainingQuantity(inv);
+                        const currentPrice = priceARS(inv);
+                        const cost = costARS(inv);
+                        const totalValue = currentPrice * left;
+                        const pnl = totalValue - cost * left;
+                        const pnlPercent = cost > 0 ? ((currentPrice - cost) / cost) * 100 : 0;
                         const isProfit = pnl >= 0;
 
                         return (
@@ -527,27 +622,41 @@ export default function Inversiones() {
                             <td className="py-4">
                               <div className="font-bold text-slate-800 dark:text-white">{inv.ticker}</div>
                               <div className="text-xs text-slate-500">{inv.name}</div>
+                              <div className="text-[11px] text-slate-400">{inv.date ? `${formatDate(inv.date)} · ` : ""}compra a {formatPrice(inv.purchase_price, priceCurrency(inv.type))}</div>
                             </td>
                             <td className="py-4">
                               <span className="text-xs font-bold px-2 py-1 bg-slate-100 dark:bg-[#222] text-slate-600 dark:text-slate-300 rounded-md uppercase tracking-wide">
                                 {inv.type}
                               </span>
                             </td>
-                            <td className="py-4 text-right font-medium text-slate-700 dark:text-slate-200">{inv.quantity}</td>
-                            <td className="py-4 text-right">
-                              <div className="font-bold text-slate-800 dark:text-white">{formatCurrency(currentPrice * (rates?.USD || 1))}</div>
-                              <div className="text-xs text-slate-400">Total: {formatCurrency(totalValue * (rates?.USD || 1))}</div>
+                            <td className="py-4 text-right font-medium text-slate-700 dark:text-slate-200">
+                              {formatQuantity(left)}
+                              {left < inv.quantity && <div className="text-xs text-slate-400">de {formatQuantity(inv.quantity)}</div>}
                             </td>
                             <td className="py-4 text-right">
+                              <div className="font-bold text-slate-800 dark:text-white">{formatCurrency(currentPrice)}</div>
+                              <div className="text-xs text-slate-400">Total: {formatCurrency(totalValue)}</div>
+                            </td>
+                            <td className="py-4 text-right">
+                              {left === 0 ? (
+                                <span className="text-xs font-bold text-slate-400">Vendido</span>
+                              ) : (<>
                               <div className={`font-bold ${isProfit ? 'text-green-500' : 'text-red-500'}`}>
-                                {isProfit ? '+' : ''}{formatCurrency(pnl * (rates?.USD || 1))}
+                                {isProfit ? '+' : ''}{formatCurrency(pnl)}
                               </div>
                               <div className={`text-xs font-medium ${isProfit ? 'text-green-400' : 'text-red-400'}`}>
                                 {isProfit ? '+' : ''}{pnlPercent.toFixed(2)}%
                               </div>
+                              </>)}
                             </td>
                             <td className="py-4 text-center">
-                              <div className="flex justify-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                              <div className="flex justify-center items-center gap-1">
+                                {left > 0 && (
+                                  <button onClick={() => openSale(inv)}
+                                    className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors cursor-pointer">
+                                    Vender
+                                  </button>
+                                )}
                                 <button 
                                   onClick={() => handleOpenEditForm(inv)} 
                                   className="p-2 text-slate-400 hover:text-blue-500 dark:hover:text-[#87CEEB] transition-colors cursor-pointer"
@@ -572,14 +681,106 @@ export default function Inversiones() {
                 </div>
               )}
             </div>
+
+            {/* Ventas, cada una contra su compra */}
+            {sales.length > 0 && (
+              <div className="bg-white dark:bg-[#111] p-4 sm:p-8 rounded-3xl border border-slate-200 dark:border-[#222] shadow-[0_4px_20px_rgb(0,0,0,0.03)] dark:shadow-none">
+                <h2 className="text-2xl font-bold text-slate-800 dark:text-white mb-4">Ventas</h2>
+                <ul className="flex flex-col divide-y divide-slate-100 dark:divide-[#222]">
+                  {sales.map(({ inv, sale }) => {
+                    const cur = priceCurrency(inv.type);
+                    const gain = saleGain(inv, sale);
+                    const pct = inv.purchase_price > 0 ? ((sale.price - inv.purchase_price) / inv.purchase_price) * 100 : 0;
+                    return (
+                      <li key={sale.id} className="py-4 flex items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-800 dark:text-white">
+                            {formatQuantity(sale.quantity)} {inv.ticker} a {formatPrice(sale.price, cur)}
+                            <span className="font-medium text-xs text-slate-400"> · {formatDate(sale.date)}</span>
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            De la compra{inv.date ? ` del ${formatDate(inv.date)}` : ""} a {formatPrice(inv.purchase_price, cur)} · recibiste {formatPrice(sale.quantity * sale.price, cur)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className={`text-right ${gain > 0 ? "text-green-500" : gain < 0 ? "text-red-500" : "text-slate-500"}`}>
+                            <div className="font-bold">{gain > 0 ? "+" : ""}{formatPrice(gain, cur)}</div>
+                            <div className="text-xs font-medium">{gain > 0 ? "+" : ""}{pct.toFixed(2)}%</div>
+                          </div>
+                          <button onClick={() => deleteSale(inv, sale)} title="Borrar venta" aria-label="Borrar venta" className="p-2 text-slate-400 hover:text-red-500 transition-colors cursor-pointer"><FiTrash2 /></button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
+      {/* Modal venta */}
+      {saleOpen && saleInv && (() => {
+        const cur = priceCurrency(saleInv.type);
+        const left = remainingQuantity(saleInv);
+        const qty = parseFloat(saleQty);
+        const price = parseFloat(salePrice);
+        const gain = qty > 0 && price > 0 ? saleGain(saleInv, { quantity: qty, price }) : null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 dark:bg-black/80 backdrop-blur-sm flex justify-center items-center p-4" onMouseDown={e => { if (e.target === e.currentTarget) setSaleOpen(false); }}>
+            <div className="bg-white dark:bg-[#111] rounded-[2.5rem] border border-slate-200 dark:border-[#222] max-w-md w-full p-8 shadow-2xl flex flex-col gap-6 max-h-[90vh] overflow-y-auto">
+              <div className="flex justify-between items-center">
+                <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">Registrar venta</h2>
+                <button onClick={() => setSaleOpen(false)} aria-label="Cerrar" className="text-slate-400 hover:text-slate-600 p-1.5 rounded-xl cursor-pointer"><FiX className="text-xl" /></button>
+              </div>
+              <form onSubmit={submitSale} className="flex flex-col gap-5">
+                <div>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">¿De qué compra?</label>
+                  <select value={saleInvId} onChange={e => { setSaleInvId(e.target.value); setSaleQty(""); setSalePrice(""); setSaleError(""); }} className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-bold outline-none focus:border-blue-400 dark:focus:border-[#87CEEB] transition-colors cursor-pointer">
+                    {available.map(inv => (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.ticker} a {formatPrice(inv.purchase_price, priceCurrency(inv.type))}{inv.date ? ` · ${formatDate(inv.date)}` : ""} · quedan {formatQuantity(remainingQuantity(inv))}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">Cantidad</label>
+                    <input type="number" step="any" min="0" max={left} required autoFocus inputMode="decimal" value={saleQty} onChange={e => setSaleQty(e.target.value)} placeholder={`Hasta ${formatQuantity(left)}`} className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-bold outline-none focus:border-blue-400 dark:focus:border-[#87CEEB] transition-colors" />
+                    <button type="button" onClick={() => setSaleQty(String(left))} className="text-[11px] font-bold text-blue-500 dark:text-[#87CEEB] hover:underline mt-1.5 cursor-pointer">Vendí todo</button>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">Precio de venta ({cur})</label>
+                    <input type="number" step="any" min="0" required inputMode="decimal" value={salePrice} onChange={e => setSalePrice(e.target.value)} placeholder="Por unidad" className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-bold outline-none focus:border-blue-400 dark:focus:border-[#87CEEB] transition-colors" />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">Fecha de venta</label>
+                  <input type="date" required value={saleDate} onChange={e => setSaleDate(e.target.value)} className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-bold outline-none focus:border-blue-400 dark:focus:border-[#87CEEB] transition-colors" />
+                </div>
+                {gain !== null && (
+                  <div className="rounded-2xl bg-slate-50 dark:bg-[#161616] px-4 py-3 text-sm">
+                    <p className="text-slate-500 dark:text-slate-400">Recibes {formatPrice(qty * price, cur)} · te habían costado {formatPrice(qty * saleInv.purchase_price, cur)}</p>
+                    <p className={`font-extrabold mt-1 ${gain > 0 ? "text-green-500" : gain < 0 ? "text-red-500" : "text-slate-500"}`}>
+                      {gain > 0 ? `Ganaste ${formatPrice(gain, cur)}` : gain < 0 ? `Perdiste ${formatPrice(-gain, cur)}` : "Ni ganancia ni pérdida"}
+                    </p>
+                  </div>
+                )}
+                {saleError && <p className="text-xs font-semibold text-red-500">{saleError}</p>}
+                <button type="submit" disabled={isSubmitting} className="w-full bg-gradient-to-r from-blue-500 to-cyan-500 dark:from-[#87CEEB] dark:to-[#6cbce0] text-white dark:text-black font-extrabold py-3.5 rounded-2xl hover:opacity-90 transition-all disabled:opacity-50 cursor-pointer text-sm">
+                  {isSubmitting ? "Guardando..." : "Guardar venta"}
+                </button>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Add Investment Form Popup Modal */}
       {isFormOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 dark:bg-black/80 backdrop-blur-sm flex justify-center items-center p-4" onMouseDown={e => { if (e.target === e.currentTarget) setIsFormOpen(false); }}>
-          <div className="bg-white dark:bg-[#111] rounded-[2.5rem] border border-slate-200 dark:border-[#222] max-w-md w-full p-8 shadow-2xl flex flex-col gap-6 animate-in scale-in duration-300">
+          <div className="bg-white dark:bg-[#111] rounded-[2.5rem] border border-slate-200 dark:border-[#222] max-w-md w-full p-8 shadow-2xl flex flex-col gap-6 max-h-[90vh] overflow-y-auto animate-in scale-in duration-300">
             
             <div className="flex justify-between items-center">
               <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -666,16 +867,21 @@ export default function Inversiones() {
                   </div>
                 </div>
                 <div>
-                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">Precio Compra</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">Precio Compra ({priceCurrency(type)})</label>
                   <div className="relative">
                     <FiDollarSign className="absolute left-4 top-3.5 text-slate-400" />
                     <input 
                       type="number" step="0.01" required value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)}
                       className="w-full pl-11 pr-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-bold outline-none focus:border-blue-400 dark:focus:border-[#87CEEB] transition-colors"
-                      placeholder="En USD"
+                      placeholder={priceCurrency(type) === "ARS" ? "Pesos por unidad" : "En USD"}
                     />
                   </div>
                 </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">Fecha de compra</label>
+                <input type="date" required value={purchaseDate} onChange={e => setPurchaseDate(e.target.value)} className="w-full px-4 py-3 bg-slate-50 dark:bg-[#161616] border border-slate-200 dark:border-[#222] rounded-2xl text-sm font-bold outline-none focus:border-blue-400 dark:focus:border-[#87CEEB] transition-colors" />
               </div>
 
               <button 
@@ -699,7 +905,7 @@ export default function Inversiones() {
               </div>
               <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white">¿Eliminar Inversión?</h3>
               <p className="text-slate-500 dark:text-slate-400 text-sm">
-                Esta acción no se puede deshacer. Se eliminará permanentemente de tu portafolio.
+                Esta acción no se puede deshacer. Se eliminará permanentemente de tu portafolio, junto con sus ventas registradas.
               </p>
             </div>
             <div className="flex gap-3 mt-2">

@@ -7,6 +7,7 @@ import { useNotifications } from "./context/NotificationContext";
 import { FiEdit2, FiTrash2, FiX } from "react-icons/fi";
 import { apiFetch } from "../src/lib/api";
 import { Statement, monthCardsARS, statementARS, formatMoney } from "../src/lib/cards";
+import { toARS as investmentToARS } from "../src/lib/investments";
 import Link from "next/link";
 import { Skeleton, CardSkeleton } from "../src/components/Skeleton";
 
@@ -424,7 +425,7 @@ export default function Home() {
             if (!monthsMap[month]) {
               monthsMap[month] = { income: 0, expense: 0, investments: 0, debts: 0, hormiga: 0, cards: 0 };
             }
-            monthsMap[month].investments += inv.quantity * inv.purchase_price;
+            monthsMap[month].investments += inv.quantity * investmentToARS(inv.purchase_price, inv.type, rates);
           }
         }
       });

@@ -235,6 +235,25 @@ pay(old_q, 500, is_installment=True)
 c.put(f"/api/debts/{old_q}", json={"installments": None}, headers=H(t))
 check(all("installment" not in x for x in debt(old_q)["payments"]) and main.debt_paid_total(debt(old_q)) == 600, "quitar las cuotas conserva lo pagado")
 
+# Inversiones: editar y vender parte de una compra
+def invs():
+    return c.get("/api/investments", headers=H(t)).json()["investments"]
+
+
+buy = {"ticker": "USD", "name": "Dólar", "type": "dolar", "quantity": 291, "purchase_price": 1635, "date": "2026-12-01"}
+c.post("/api/investments", json=buy, headers=H(t))
+iid = invs()[-1]["id"]
+check(invs()[-1]["sales"] == [], "una compra arranca sin ventas")
+sl = c.post(f"/api/investments/{iid}/sales", json={"quantity": 100, "price": 1700, "date": "2026-12-10"}, headers=H(t)).json()
+check(invs()[-1]["quantity"] == 291 and invs()[-1]["sales"][0]["price"] == 1700, "vender guarda la venta sin tocar lo comprado")
+check(c.post(f"/api/investments/{iid}/sales", json={"quantity": 191.5, "price": 1700}, headers=H(t)).status_code == 400, "no se vende más de lo que queda")
+check(c.post(f"/api/investments/{iid}/sales", json={"quantity": 191, "price": 1650}, headers=H(t)).status_code == 200, "vender justo lo que queda")
+check(c.post(f"/api/investments/{iid}/sales", json={"quantity": 0, "price": 1}, headers=H(t)).status_code == 422, "venta de 0 -> 422")
+check(c.put(f"/api/investments/{iid}", json={**buy, "quantity": 200}, headers=H(t)).status_code == 400, "no se edita la compra por debajo de lo vendido")
+check(c.put(f"/api/investments/{iid}", json={**buy, "purchase_price": 1600}, headers=H(t)).status_code == 200 and invs()[-1]["purchase_price"] == 1600 and len(invs()[-1]["sales"]) == 2, "editar la compra conserva las ventas")
+check(c.delete(f"/api/investments/{iid}/sales/{sl['id']}", headers=H(t)).status_code == 200 and len(invs()[-1]["sales"]) == 1, "borrar una venta")
+check(c.post(f"/api/investments/{iid}/sales", json={"quantity": 1, "price": 1}, headers=H(ftok)).status_code == 404, "otro usuario no vende inversiones ajenas")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

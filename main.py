@@ -305,6 +305,12 @@ def update_debt(debt_id: str, data: DebtUpdateSchema, user: dict = CurrentUser):
         updates["installments_paid"] = 0
     if "installments" in updates or "installments_paid" in updates:
         current = get_db()["debts"].find_one({"id": debt_id, "user_id": user["id"]}) or {}
+        payments = current.get("payments") or []
+        if "installments" in updates and updates["installments"] is None:
+            # Sin cuotas, los pagos quedan como pagos sueltos
+            updates["payments"] = [{k: v for k, v in p.items() if k not in ("installment", "expected")} for p in payments]
+        elif updates.get("installments_paid", current.get("installments_paid") or 0) < recorded_installments(current):
+            raise HTTPException(status_code=400, detail="Hay cuotas con un pago registrado: borra ese pago para descontarlas.")
         _check_installments(updates.get("installments", current.get("installments")),
                             updates.get("installments_paid", current.get("installments_paid", 0)))
     if not updates:
@@ -318,13 +324,27 @@ def update_debt(debt_id: str, data: DebtUpdateSchema, user: dict = CurrentUser):
 class DebtPaymentSchema(BaseModel):
     amount: float = Field(gt=0)
     date: Optional[str] = None  # por defecto, hoy
+    is_installment: bool = False  # True = es el pago de la próxima cuota
+
+
+def recorded_installments(doc: dict) -> int:
+    """Cuotas que tienen su pago registrado con el monto real."""
+    return sum(1 for p in doc.get("payments") or [] if p.get("installment"))
 
 
 def debt_paid_total(doc: dict) -> float:
-    """Lo pagado de una deuda: cuotas marcadas + pagos registrados."""
+    """Lo pagado de una deuda: pagos registrados + cuotas marcadas sin monto (cuentan por el valor de la cuota)."""
     n = doc.get("installments") or 0
-    from_installments = doc["amount"] / n * (doc.get("installments_paid") or 0) if n > 1 else 0
+    unrecorded = max(0, (doc.get("installments_paid") or 0) - recorded_installments(doc)) if n > 1 else 0
+    from_installments = doc["amount"] / n * unrecorded if unrecorded else 0
     return from_installments + sum(p["amount"] for p in doc.get("payments") or [])
+
+
+def status_after_undo(doc: dict) -> str:
+    """Al deshacer un pago, una deuda saldada vuelve a pendiente si ya no cubre el total."""
+    if doc.get("status") == "paid" and debt_paid_total(doc) < doc["amount"] - 0.01:
+        return "pending"
+    return doc.get("status", "pending")
 
 
 @app.post("/api/debts/{debt_id}/payments")
@@ -339,8 +359,15 @@ def add_debt_payment(debt_id: str, data: DebtPaymentSchema, user: dict = Current
     except ValueError:
         raise HTTPException(status_code=400, detail="Fecha inválida (formato AAAA-MM-DD).")
     payment = {"id": uuid.uuid4().hex, "date": pay_date, "amount": round(data.amount, 2)}
-    doc["payments"] = list(doc.get("payments") or []) + [payment]
-    updates = {"payments": doc["payments"]}
+    updates = {}
+    if data.is_installment:
+        n, paid = doc.get("installments") or 0, doc.get("installments_paid") or 0
+        if n <= 1 or paid >= n:
+            raise HTTPException(status_code=400, detail="Esta deuda no tiene cuotas pendientes.")
+        # expected: valor de la cuota al momento de pagar, para comparar aunque después se edite la deuda
+        payment.update({"installment": paid + 1, "expected": round(doc["amount"] / n, 2)})
+        doc["installments_paid"] = updates["installments_paid"] = paid + 1
+    doc["payments"] = updates["payments"] = list(doc.get("payments") or []) + [payment]
     # Si con este pago se cubre el total, la deuda queda saldada
     if debt_paid_total(doc) >= doc["amount"] - 0.01:
         updates["status"] = "paid"
@@ -354,16 +381,40 @@ def delete_debt_payment(debt_id: str, payment_id: str, user: dict = CurrentUser)
     doc = debts.find_one({"id": debt_id, "user_id": user["id"]})
     if not doc:
         raise HTTPException(status_code=404, detail="Deuda no encontrada")
-    payments = [p for p in doc.get("payments") or [] if p["id"] != payment_id]
-    if len(payments) == len(doc.get("payments") or []):
+    removed = next((p for p in doc.get("payments") or [] if p["id"] == payment_id), None)
+    if not removed:
         raise HTTPException(status_code=404, detail="Pago no encontrado")
-    doc["payments"] = payments
-    updates = {"payments": payments}
-    # Si al borrar el pago ya no cubre el total, vuelve a pendiente
-    if doc.get("status") == "paid" and debt_paid_total(doc) < doc["amount"] - 0.01:
-        updates["status"] = "pending"
-    debts.update_one({"id": debt_id, "user_id": user["id"]}, {"$set": updates})
-    return {"message": "Pago eliminado", "status": updates.get("status", doc.get("status"))}
+    doc["payments"] = [p for p in doc["payments"] if p["id"] != payment_id]
+    if removed.get("installment"):
+        # La cuota vuelve a estar pendiente y las posteriores se corren un lugar
+        doc["installments_paid"] = max(0, (doc.get("installments_paid") or 0) - 1)
+        for p in doc["payments"]:
+            if (p.get("installment") or 0) > removed["installment"]:
+                p["installment"] -= 1
+    status = status_after_undo(doc)
+    debts.update_one({"id": debt_id, "user_id": user["id"]}, {"$set": {
+        "payments": doc["payments"], "installments_paid": doc.get("installments_paid") or 0, "status": status,
+    }})
+    return {"message": "Pago eliminado", "status": status}
+
+
+@app.post("/api/debts/{debt_id}/installments/undo")
+def undo_last_installment(debt_id: str, user: dict = CurrentUser):
+    """Deshace la última cuota pagada, tenga o no un pago registrado."""
+    debts = get_db()["debts"]
+    doc = debts.find_one({"id": debt_id, "user_id": user["id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Deuda no encontrada")
+    paid = doc.get("installments_paid") or 0
+    if paid < 1:
+        raise HTTPException(status_code=400, detail="No hay cuotas pagadas para deshacer.")
+    doc["payments"] = [p for p in doc.get("payments") or [] if p.get("installment") != paid]
+    doc["installments_paid"] = paid - 1
+    status = status_after_undo(doc)
+    debts.update_one({"id": debt_id, "user_id": user["id"]}, {"$set": {
+        "payments": doc["payments"], "installments_paid": paid - 1, "status": status,
+    }})
+    return {"message": f"Cuota {paid} deshecha", "status": status}
 
 
 @app.delete("/api/debts/{debt_id}")

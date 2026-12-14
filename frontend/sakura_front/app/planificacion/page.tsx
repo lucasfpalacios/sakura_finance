@@ -7,6 +7,7 @@ import { FiPlus, FiTrash2, FiEdit2, FiX, FiCalendar, FiCheck } from "react-icons
 import { apiFetch } from "../../src/lib/api";
 import { Statement, nextStatements, remainingARS, formatDay } from "../../src/lib/cards";
 import { PageSkeleton } from "../../src/components/Skeleton";
+import { DebtPayment, debtProgress } from "../../src/lib/debts";
 
 type Kind = "fixed" | "planned" | "goals";
 type Cur = "ARS" | "USD" | "EUR";
@@ -42,7 +43,7 @@ interface Debt {
   status: "pending" | "paid";
   installments?: number | null;  // cuotas definidas en Deudas (null = pago único)
   installments_paid?: number;
-  payments?: { id: string; date: string; amount: number }[]; // pagos registrados en Deudas
+  payments?: DebtPayment[];      // pagos registrados en Deudas
 }
 
 const API = `${process.env.NEXT_PUBLIC_API_URL}/api/planning`;
@@ -236,12 +237,8 @@ export default function PlanificacionPage() {
 
     const debtItems = debts.filter(d => d.status === "pending").map(d => {
       // En cuotas (cargadas en Deudas): el plazo son las cuotas que faltan y la cuota sale sola
-      const n = d.installments && d.installments > 1 ? d.installments : 0;
-      const paid = n ? Math.min(d.installments_paid || 0, n) : 0;
+      const { n, paidCount: paid, remaining: amount } = debtProgress(d); // amount = lo que falta pagar
       const byInstallments = n > 0;
-      const paymentsSum = (d.payments || []).reduce((t, p) => t + p.amount, 0);
-      // Lo que falta pagar: descuenta cuotas marcadas y pagos registrados
-      const amount = Math.max(0, (n ? (d.amount * (n - paid)) / n : d.amount) - paymentsSum);
       const months = byInstallments ? Math.max(1, n - paid) : (plan.debt_months?.[d.id] ?? 0);
       const monthly = months > 0 ? toARS(amount, d.currency) / months : 0;
       // Solo se compara contra el vencimiento si la deuda tiene uno
@@ -827,7 +824,7 @@ export default function PlanificacionPage() {
                       <div className="flex justify-between items-center gap-3">
                         {d.byInstallments ? (
                           <span className="px-3 py-2 rounded-xl bg-white dark:bg-[#111] border border-slate-200 dark:border-[#222] text-xs font-bold text-slate-700 dark:text-slate-200" title="Las cuotas se editan en Deudas">
-                            Cuota {d.paid + 1} de {d.n}
+                            {d.paid < d.n ? `Cuota ${d.paid + 1} de ${d.n}` : "Saldo pendiente"}
                           </span>
                         ) : (
                           <select

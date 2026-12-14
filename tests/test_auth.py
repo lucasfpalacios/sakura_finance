@@ -201,6 +201,40 @@ check(c.put(f"/api/transaction/{txid}", json={"category_name": "NoExiste"}, head
 check([x for x in c.get("/api/report", headers=H(t)).json()["subcategories"] if x["name"] == "Supermercado"][0]["transactions"][0]["id"] == txid,
       "tras el error el movimiento sigue en su categoría")
 
+# Cuotas con monto real y deshacer
+def debt(did):
+    return [x for x in c.get("/api/debts", headers=H(t)).json() if x["id"] == did][0]
+
+
+def pay(did, amount, **kw):
+    return c.post(f"/api/debts/{did}/payments", json={"amount": amount, **kw}, headers=H(t))
+
+
+q = c.post("/api/debts", json={"creditor": "Martín", "amount": 726, "currency": "USD", "installments": 4}, headers=H(t)).json()["id"]
+p1 = pay(q, 200, is_installment=True).json()["payment"]
+check(p1["installment"] == 1 and p1["expected"] == 181.5 and debt(q)["installments_paid"] == 1, "pagar cuota guarda monto real y valor esperado")
+check(main.debt_paid_total(debt(q)) == 200, "la cuota pagada no se descuenta dos veces")
+p2 = pay(q, 150, is_installment=True).json()["payment"]
+c.delete(f"/api/debts/{q}/payments/{p1['id']}", headers=H(t))
+dq1 = debt(q)
+check(dq1["installments_paid"] == 1 and dq1["payments"][0]["id"] == p2["id"] and dq1["payments"][0]["installment"] == 1, "borrar una cuota intermedia renumera las demás")
+check(c.put(f"/api/debts/{q}", json={"installments_paid": 0}, headers=H(t)).status_code == 400, "no se bajan cuotas con pago registrado desde editar")
+check(c.post(f"/api/debts/{q}/installments/undo", headers=H(t)).status_code == 200 and debt(q)["payments"] == [] and debt(q)["installments_paid"] == 0, "deshacer la última cuota borra su pago")
+check(c.post(f"/api/debts/{q}/installments/undo", headers=H(t)).status_code == 400, "sin cuotas pagadas no hay nada que deshacer")
+check(c.post(f"/api/debts/{q}/installments/undo", headers=H(ftok)).status_code == 404, "otro usuario no deshace cuotas ajenas")
+old_q = c.post("/api/debts", json={"creditor": "Vieja", "amount": 1000, "installments": 2, "installments_paid": 1}, headers=H(t)).json()["id"]
+pay(old_q, 400, is_installment=True)
+check(debt(old_q)["status"] == "pending" and debt(old_q)["installments_paid"] == 2, "última cuota pagada de menos: sigue pendiente por la diferencia")
+check(pay(old_q, 50, is_installment=True).status_code == 400, "no se pagan más cuotas que el total")
+check(pay(old_q, 100).json()["status"] == "paid", "completar la diferencia salda la deuda")
+c.post(f"/api/debts/{old_q}/installments/undo", headers=H(t))
+check(debt(old_q)["status"] == "pending" and debt(old_q)["installments_paid"] == 1, "deshacer en una deuda saldada la vuelve a pendiente")
+c.post(f"/api/debts/{old_q}/installments/undo", headers=H(t))
+check(debt(old_q)["installments_paid"] == 0 and len(debt(old_q)["payments"]) == 1, "deshacer una cuota marcada sin monto no toca los pagos sueltos")
+pay(old_q, 500, is_installment=True)
+c.put(f"/api/debts/{old_q}", json={"installments": None}, headers=H(t))
+check(all("installment" not in x for x in debt(old_q)["payments"]) and main.debt_paid_total(debt(old_q)) == 600, "quitar las cuotas conserva lo pagado")
+
 # Usuario borrado: la caché vence y deja de tener acceso
 uid = r["user"]["id"]
 d["users"].delete_one({"id": uid})

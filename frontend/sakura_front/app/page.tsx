@@ -9,6 +9,7 @@ import { FiEdit2, FiTrash2, FiX } from "react-icons/fi";
 import { apiFetch } from "../src/lib/api";
 import { Statement, monthCardsARS, statementARS, formatMoney } from "../src/lib/cards";
 import { toARS as investmentToARS } from "../src/lib/investments";
+import { TRANSACTION_SAVED_EVENT, suggestCategory } from "../src/lib/autocategory";
 import Link from "next/link";
 import { Skeleton, CardSkeleton } from "../src/components/Skeleton";
 
@@ -185,6 +186,14 @@ export default function Home() {
     }
   };
 
+  // Un movimiento cargado con el "+" flotante: recargar los reportes
+  useEffect(() => {
+    const onSaved = () => { refreshWallet(); };
+    window.addEventListener(TRANSACTION_SAVED_EVENT, onSaved);
+    return () => window.removeEventListener(TRANSACTION_SAVED_EVENT, onSaved);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentMonth]);
+
   // Al entrar se carga todo; al cambiar de mes, solo el reporte de ese mes
   const firstLoad = useRef(true);
   useEffect(() => {
@@ -226,29 +235,8 @@ export default function Home() {
       ?.filter((c: any) => c.type === activeTab)
       .map((c: any) => c.name) || [];
     
-    const keywordMap: Record<string, string[]> = {
-      'Comida': ['mcdonalds', 'pizza', 'burger', 'comida', 'cena', 'almuerzo', 'super', 'mc', 'arroz', 'carne', 'kiosco'],
-      'Transporte': ['uber', 'taxi', 'bus', 'colectivo', 'tren', 'subte', 'transporte', 'nafta', 'estacionamiento'],
-      'Servicios': ['luz', 'agua', 'internet', 'gas', 'telefono', 'servicios', 'expensas', 'alquiler'],
-      'Salidas': ['cine', 'joda', 'bar', 'salida', 'boliche', 'cerveza', 'tragos', 'teatro'],
-      'Ropa': ['ropa', 'zapatillas', 'buzo', 'remera', 'pantalon', 'zapatos', 'campera'],
-      'Salud': ['farmacia', 'medicamento', 'medico', 'salud', 'pastillas', 'obra social']
-    };
-
-    let matchedCategory = "";
-    for (const [cat, keywords] of Object.entries(keywordMap)) {
-      if (keywords.some(kw => lowerDesc.includes(kw))) {
-        matchedCategory = cat;
-        break;
-      }
-    }
-
-    if (matchedCategory) {
-      const exists = existingCategories.find((c: string) => c.toLowerCase() === matchedCategory.toLowerCase());
-      if (exists) {
-         setCategoryName(exists);
-      }
-    }
+    const matchedCategory = suggestCategory(description, existingCategories);
+    if (matchedCategory) setCategoryName(matchedCategory);
   }, [description, wallet, activeTab]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -886,10 +874,10 @@ export default function Home() {
                               <Cell key={entry.name} fill={entry.color} />
                             ))}
                           </Pie>
-                          <Tooltip content={<CustomPieTooltip />} />
+                          <Tooltip content={<CustomPieTooltip />} wrapperStyle={{ zIndex: 20 }} />
                         </PieChart>
                       </ResponsiveContainer>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
                         <span className="text-xl font-bold text-slate-900 dark:text-white">{formatCurrency(totalGlobal)}</span>
                         <span className="text-xs text-slate-500 font-medium mt-1">Total del mes</span>
                       </div>
@@ -999,18 +987,6 @@ export default function Home() {
             </div>
 
             <div className="space-y-8 w-full max-w-full">
-              {/* Celular: botón flotante para ir directo a cargar un movimiento */}
-              <button
-                type="button"
-                aria-label="Cargar movimiento"
-                onClick={() => {
-                  document.getElementById("nuevo-movimiento")?.scrollIntoView({ behavior: "smooth", block: "start" });
-                  setTimeout(() => document.getElementById("monto-nuevo")?.focus(), 400);
-                }}
-                className="lg:hidden fixed right-5 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-40 w-14 h-14 rounded-full bg-gradient-to-br from-pink-500 to-rose-500 dark:from-[#FFB7C5] dark:to-[#ffa0b3] text-white dark:text-black text-3xl font-light shadow-xl shadow-pink-500/30 flex items-center justify-center active:scale-95 transition-transform"
-              >
-                +
-              </button>
               <div id="nuevo-movimiento" className="scroll-mt-24 bg-white dark:bg-[#111] p-4 sm:p-6 rounded-3xl border border-slate-200 dark:border-[#222] shadow-[0_4px_20px_rgb(0,0,0,0.03)] dark:shadow-none flex flex-col gap-5 w-full">
                 <div className="flex bg-slate-100 dark:bg-[#1a1a1a] p-1 rounded-xl mb-4">
                   <button 

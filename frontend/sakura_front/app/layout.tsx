@@ -4,6 +4,7 @@ import "./globals.css";
 import { ThemeProvider } from "./providers";
 
 import Navbar from "../src/components/Navbar";
+import QuickAdd from "../src/components/QuickAdd";
 
 const inter = Inter({ subsets: ["latin"] });
 
@@ -43,10 +44,11 @@ export default function RootLayout({
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
           <div className="flex flex-col min-h-screen">
             <Navbar />
-            <main className="flex-1 w-full max-w-[1440px] mx-auto">
+            <main className="flex-1 w-full max-w-[1440px] mx-auto pb-24">{/* pb-24: que el "+" flotante no tape lo último de la página */}
               {children}
             </main>
           </div>
+          <QuickAdd />
         </ThemeProvider>
       </body>
     </html>

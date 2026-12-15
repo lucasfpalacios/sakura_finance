@@ -551,10 +551,10 @@ export default function Inversiones() {
                           <Cell key={`cell-${index}`} fill={getCategoryColor(entry.name)} />
                         ))}
                       </Pie>
-                      <Tooltip content={<CustomPieTooltip />} />
+                      <Tooltip content={<CustomPieTooltip />} wrapperStyle={{ zIndex: 20 }} />
                     </PieChart>
                   </ResponsiveContainer>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
                     <span className="text-base font-bold text-slate-900 dark:text-white px-4 text-center truncate max-w-full">
                       {formatCurrency(totalCurrentValue)}
                     </span>

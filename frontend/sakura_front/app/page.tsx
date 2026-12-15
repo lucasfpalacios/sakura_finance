@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid } from "recharts";
 import { useCurrency } from "./context/CurrencyContext";
 import { useNotifications } from "./context/NotificationContext";
+import { useTheme } from "next-themes";
 import { FiEdit2, FiTrash2, FiX } from "react-icons/fi";
 import { apiFetch } from "../src/lib/api";
 import { Statement, monthCardsARS, statementARS, formatMoney } from "../src/lib/cards";
@@ -22,16 +23,13 @@ const getEmoji = (text: string) => {
   return "💸";
 };
 
-const COLORS = [
-  "#F472B6", // Deep Pink
-  "#38BDF8", // Light Blue
-  "#FBBF24", // Amber
-  "#34D399", // Emerald
-  "#A78BFA", // Purple
-  "#FB7185", // Rose
-  "#2DD4BF", // Teal
-  "#F43F5E", // Rose Red
-];
+// Paleta categórica de 8 colores (validada para daltonismo en ambos temas, en este orden).
+// Cada categoría toma un color fijo según su lugar, así no se repiten ni cambian de mes a mes.
+const SERIES_LIGHT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const SERIES_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+const OTHER_LIGHT = "#94a3b8";
+const OTHER_DARK = "#64748b";
+const CARDS_SLICE = "💳 Tarjetas";
 
 const DEFAULT_KEYWORDS = [
   "cafe", "café", "kiosco", "uber", "cabify", "didi", "caramelo", "snack", 
@@ -42,6 +40,8 @@ const DEFAULT_KEYWORDS = [
 export default function Home() {
   const { formatCurrency, rates } = useCurrency();
   const { refreshNotifications } = useNotifications();
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
   const [wallet, setWallet] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   
@@ -334,17 +334,40 @@ export default function Home() {
     }
   };
 
-  const chartData = wallet?.subcategories?.filter((c: any) => c.type === "expense").map((cat: any) => {
-    const catTotal = cat.transactions?.reduce((sum: number, t: any) => sum + t.amount, 0) || 0;
-    return { name: cat.name, value: catTotal };
-  }).filter((data: any) => data.value > 0) || [];
-
   // Cuotas de tarjeta del mes seleccionado (USD convertido a ARS)
   const cardsMonthTotal = monthCardsARS(cardStatements, currentMonth, rates);
   const cardsMonthStatements = cardStatements.filter(st => st.month === currentMonth);
-  if (cardsMonthTotal > 0) chartData.push({ name: "💳 Tarjetas", value: cardsMonthTotal });
 
-  const totalGlobal = chartData.reduce((sum: number, item: any) => sum + item.value, 0);
+  // Orden fijo de categorías (Tarjetas primero, después en el orden en que se crearon, tengan o no gastos
+  // este mes): define el color de cada una, que así no cambia al cambiar de mes.
+  const expenseNames: string[] = (globalWallet?.subcategories || wallet?.subcategories || [])
+    .filter((c: any) => c.type === "expense").map((c: any) => c.name);
+  const colorOrder = [CARDS_SLICE, ...expenseNames];
+  const palette = isDark ? SERIES_DARK : SERIES_LIGHT;
+  const otherColor = isDark ? OTHER_DARK : OTHER_LIGHT;
+  const getCategoryColor = (name: string) => {
+    const slot = colorOrder.indexOf(name);
+    return slot >= 0 && slot < palette.length ? palette[slot] : otherColor;
+  };
+
+  const rawSlices: { name: string; value: number }[] = [
+    ...(cardsMonthTotal > 0 ? [{ name: CARDS_SLICE, value: cardsMonthTotal }] : []),
+    ...(wallet?.subcategories || []).filter((c: any) => c.type === "expense").map((cat: any) => ({
+      name: cat.name,
+      value: cat.transactions?.reduce((sum: number, t: any) => sum + t.amount, 0) || 0,
+    })),
+  ].filter(s => s.value > 0);
+  const totalGlobal = rawSlices.reduce((sum, s) => sum + s.value, 0);
+
+  // Más de 8 categorías: las que no tienen color propio se agrupan en "Otras" (los colores no se repiten)
+  const withColor = rawSlices.filter(s => getCategoryColor(s.name) !== otherColor);
+  const withoutColor = rawSlices.filter(s => getCategoryColor(s.name) === otherColor);
+  // El aro va en el orden fijo (colores vecinos validados); la leyenda, de mayor a menor
+  const chartData = [
+    ...withColor.sort((a, b) => colorOrder.indexOf(a.name) - colorOrder.indexOf(b.name)),
+    ...(withoutColor.length ? [{ name: withoutColor.length === 1 ? withoutColor[0].name : "Otras", value: withoutColor.reduce((s, x) => s + x.value, 0) }] : []),
+  ].map(s => ({ ...s, color: getCategoryColor(s.name), pct: totalGlobal > 0 ? (s.value / totalGlobal) * 100 : 0 }));
+  const chartLegend = [...chartData].sort((a, b) => b.value - a.value);
 
   // Ingresos del mes seleccionado (mismo criterio que totalGlobal para gastos)
   const totalIncomeMonth = wallet?.subcategories?.filter((c: any) => c.type === "income")
@@ -481,27 +504,6 @@ export default function Home() {
   const currentTotalHormiga = chartDataArea.reduce((sum, d) => sum + d.Hormiga, 0);
   const currentTotalCards = chartDataArea.reduce((sum, d) => sum + d.Cards, 0);
 
-  const getCategoryColor = (categoryName: string) => {
-    const lower = categoryName.toLowerCase();
-    
-    // Semantic Colors based on name
-    if (lower.includes("comida") || lower.includes("super") || lower.includes("restaurante") || lower.includes("alimento")) return "#FB7185"; // Coral/Rose
-    if (lower.includes("transporte") || lower.includes("auto") || lower.includes("nafta") || lower.includes("viaje")) return "#38BDF8"; // Sky Blue
-    if (lower.includes("servicios") || lower.includes("hogar") || lower.includes("luz") || lower.includes("internet") || lower.includes("alquiler")) return "#FBBF24"; // Amber/Gold
-    if (lower.includes("salida") || lower.includes("entretenimiento") || lower.includes("cine") || lower.includes("joda")) return "#A78BFA"; // Lavender/Purple
-    if (lower.includes("ropa") || lower.includes("shopping") || lower.includes("compras") || lower.includes("belleza")) return "#F472B6"; // Deep Pink
-    if (lower.includes("salud") || lower.includes("farmacia") || lower.includes("gimnasio") || lower.includes("medico")) return "#34D399"; // Emerald/Mint
-    if (lower.includes("ahorro") || lower.includes("inversion")) return "#066A85"; // Deep Teal
-    
-    // Fallback: Deterministic color based on name hash
-    let hash = 0;
-    for (let i = 0; i < categoryName.length; i++) {
-      hash = categoryName.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    const index = Math.abs(hash) % COLORS.length;
-    return COLORS[index];
-  };
-
   const CustomTooltip = ({ active, payload, label }: any) => {
     if (active && payload && payload.length) {
       return (
@@ -564,17 +566,15 @@ export default function Home() {
 
   const CustomPieTooltip = ({ active, payload }: any) => {
     if (active && payload && payload.length) {
-      const data = payload[0];
-      const color = getCategoryColor(data.name);
+      const data = payload[0].payload;
       return (
-        <div className="bg-white/95 dark:bg-[#151515]/95 backdrop-blur-md p-4 rounded-2xl border border-slate-200/80 dark:border-white/10 shadow-[0_10px_30px_rgba(0,0,0,0.15)] min-w-[180px] transition-all">
-          <div className="flex items-center gap-2 text-xs font-semibold">
-            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: color }} />
-            <span className="text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest text-[10px]">{data.name}:</span>
-            <span className="font-extrabold" style={{ color: color }}>
-              {formatCurrency(data.value)}
-            </span>
+        <div className="bg-white/95 dark:bg-[#151515]/95 backdrop-blur-md px-4 py-3 rounded-2xl border border-slate-200/80 dark:border-white/10 shadow-[0_10px_30px_rgba(0,0,0,0.15)] min-w-[170px]">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: data.color }} />
+            {data.name}
           </div>
+          <p className="text-sm font-extrabold text-slate-900 dark:text-white mt-1">{formatCurrency(data.value)}</p>
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{data.pct.toFixed(1)}% del mes</p>
         </div>
       );
     }
@@ -865,44 +865,47 @@ export default function Home() {
                     <div className="relative h-[220px] w-full">
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
-                          {/* Empty Track Background */}
-                          <Pie 
-                            data={[{ value: 1 }]} 
-                            cx="50%" cy="50%" 
-                            innerRadius={85} outerRadius={100} 
-                            dataKey="value" stroke="none" fill="#F1F5F9" 
-                            className="dark:fill-[#1a1a1a]" 
-                            isAnimationActive={false} 
+                          {/* Aro de fondo */}
+                          <Pie
+                            data={[{ value: 1 }]}
+                            cx="50%" cy="50%"
+                            innerRadius={80} outerRadius={98}
+                            dataKey="value" stroke="none" fill={isDark ? "#1a1a1a" : "#f1f5f9"}
+                            isAnimationActive={false}
                           />
-                          <Pie 
-                            data={chartData} cx="50%" cy="50%" 
-                            innerRadius={85} outerRadius={100} 
-                            paddingAngle={5} dataKey="value" stroke="none"
-                            cornerRadius={40}
+                          {/* Porciones: separadas por un borde del color del fondo, sin redondeos que deformen las chicas */}
+                          <Pie
+                            data={chartData} cx="50%" cy="50%"
+                            innerRadius={80} outerRadius={98}
+                            startAngle={90} endAngle={-270}
+                            dataKey="value" nameKey="name"
+                            stroke={isDark ? "#111111" : "#ffffff"} strokeWidth={2}
+                            cornerRadius={2}
                           >
-                            {chartData.map((entry: any, index: number) => (
-                              <Cell key={`cell-${index}`} fill={getCategoryColor(entry.name)} className="hover:opacity-90 transition-opacity duration-300" />
+                            {chartData.map((entry) => (
+                              <Cell key={entry.name} fill={entry.color} />
                             ))}
                           </Pie>
                           <Tooltip content={<CustomPieTooltip />} />
                         </PieChart>
                       </ResponsiveContainer>
                       <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                        <span className="text-2xl font-bold text-slate-900 dark:text-white">{formatCurrency(totalGlobal)}</span>
-                        <span className="text-xs text-slate-500 font-medium mt-1">Total Mensual</span>
+                        <span className="text-xl font-bold text-slate-900 dark:text-white">{formatCurrency(totalGlobal)}</span>
+                        <span className="text-xs text-slate-500 font-medium mt-1">Total del mes</span>
                       </div>
                     </div>
-                    
-                    <div className="mt-8 grid grid-cols-2 gap-x-4 gap-y-6 px-4">
-                      {chartData.map((entry: any, index: number) => (
-                        <div key={entry.name} className="flex items-start gap-3">
-                          <div className="w-2.5 h-2.5 rounded-full shrink-0 mt-1" style={{ backgroundColor: getCategoryColor(entry.name) }}></div>
-                          <span className="text-sm font-medium text-slate-700 dark:text-slate-300 capitalize leading-tight">
-                            {entry.name}
-                          </span>
-                        </div>
+
+                    {/* Leyenda de mayor a menor, con monto y porcentaje */}
+                    <ul className="mt-8 flex flex-col gap-3">
+                      {chartLegend.map((entry) => (
+                        <li key={entry.name} className="flex items-center gap-3 text-sm">
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: entry.color }} />
+                          <span className="flex-1 min-w-0 truncate font-medium text-slate-700 dark:text-slate-300">{entry.name}</span>
+                          <span className="font-bold text-slate-900 dark:text-white tabular-nums">{formatCurrency(entry.value)}</span>
+                          <span className="w-12 text-right text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">{entry.pct < 1 ? "<1" : entry.pct.toFixed(0)}%</span>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   </div>
                 )}
               </div>
